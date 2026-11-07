@@ -157,3 +157,31 @@ func (gs *GraphStorage) checkKeyAtOpen() error {
 	gs.encryptionKeyProven = true
 	return nil
 }
+
+// readRulesFileBytes returns the bytes of rules.json, or nil when the file is
+// absent. Caller holds rulesMu.
+func (gs *GraphStorage) readRulesFileBytes() ([]byte, error) {
+	path := uniquenessRulesPath(gs.dataDir)
+	data, err := readFileWithFS(gs.fs, path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("uniqueness rules: read %s: %w", path, err)
+	}
+	return data, nil
+}
+
+// restoreRulesFile puts rules.json back to its original bytes with the same
+// crash-safe write, or removes it when it was absent (original is nil).
+// Caller holds rulesMu.
+func (gs *GraphStorage) restoreRulesFile(original []byte) error {
+	path := uniquenessRulesPath(gs.dataDir)
+	if original != nil {
+		return writeFileAtomic(gs.fs, path, original)
+	}
+	if err := gs.fs.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove %s: %w", path, err)
+	}
+	return vfs.SyncParentDir(gs.fs, path)
+}
