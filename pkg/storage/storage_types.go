@@ -237,6 +237,9 @@ type GraphStorage struct {
 	// rulesFileExisted records that loadUniquenessRules found a rules.json.
 	// Constructor-only; no locking.
 	rulesFileExisted bool
+	// keyCheckExisted records that checkKeyAtOpen found a keycheck.json, so the
+	// constructor does not write a second one. Constructor-only; no locking.
+	keyCheckExisted bool
 	// encryptionKeyProven records that the configured engine decrypted real
 	// ciphertext of this store: the snapshot, a WAL entry, or a version 2
 	// rules.json. Written by the constructor before the store is shared and by

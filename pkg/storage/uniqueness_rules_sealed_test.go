@@ -113,6 +113,11 @@ func sealedRulesDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	registerAndClose(t, encryptedRulesConfig(dir, testEncryptionEngine(t)), sealedTestRule)
+	// keycheck.json would refuse the open before rules.json is read. These
+	// tests exercise the rules.json layer, so they remove the earlier gate.
+	if err := os.Remove(filepath.Join(dir, "keycheck.json")); err != nil {
+		t.Fatalf("remove keycheck.json: %v", err)
+	}
 	return dir
 }
 

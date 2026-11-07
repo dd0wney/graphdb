@@ -7,6 +7,7 @@ package storage
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -251,30 +252,30 @@ func TestUniquenessRules_SetEncryptionReturnsRulesWriteError(t *testing.T) {
 	}
 }
 
-// PROBE, not a fix. Sequence: an encrypted store with key K1 holds rules and
-// no snapshot and no WAL entry. An open with a wrong key K2 succeeds, and its
-// Close writes a snapshot under K2. An open with K1 then fails.
-//
-// The rules file here is version 1. A version 2 file would refuse the K2 open
-// at rules.json, so the sequence needs a file that nothing sealed: a registry
-// written before this branch, or kept as version 1 while the key was unproven.
-func TestProbe_WrongKeyOpenThenCloseLocksOutRightKey(t *testing.T) {
+// Spec 7 residual, accepted: a version 1 rules.json and no other file leave
+// nothing that contradicts a wrong key. The first open trusts its key, so the
+// K2 open succeeds and writes a keycheck.json that verifies with K2. From then
+// on K2 is the store's key. Spec 7 records this as the cost of a first open.
+func TestKeyCheck_ResidualFirstKeyIsTrusted(t *testing.T) {
 	dir := t.TempDir()
 	writeVersion1Rules(t, dir)
-	k1 := testEncryptionEngine(t)
 	k2 := otherEncryptionEngine(t, "z")
 
 	gs, err := NewGraphStorageWithConfig(encryptedRulesConfig(dir, k2))
 	if err != nil {
-		t.Skipf("step 1 stops the sequence: the open with the wrong key fails: %v", err)
+		t.Fatalf("open with the first key: %v", err)
 	}
 	if err := gs.Close(); err != nil {
-		t.Skipf("step 2 stops the sequence: Close under the wrong key fails: %v", err)
+		t.Fatalf("close: %v", err)
 	}
-	gs, err = NewGraphStorageWithConfig(encryptedRulesConfig(dir, k1))
-	if err == nil {
-		_ = gs.Close()
-		t.Skip("step 3 stops the sequence: the open with the right key succeeds")
+	data, err := os.ReadFile(filepath.Join(dir, "keycheck.json"))
+	if err != nil {
+		t.Fatalf("keycheck.json not written: %v", err)
 	}
-	t.Skipf("DEFECT (not fixed here, needs a design): wrong-key open then Close wrote a K2 snapshot, and the K1 open now fails: %v", err)
+	if err := verifyKeyCheck(data, k2); err != nil {
+		t.Errorf("keycheck.json does not verify with K2: %v", err)
+	}
+	if _, err := NewGraphStorageWithConfig(encryptedRulesConfig(dir, testEncryptionEngine(t))); !errors.Is(err, ErrEncryptionKeyMismatch) {
+		t.Errorf("K1 open after K2 trusted: err = %v, want ErrEncryptionKeyMismatch", err)
+	}
 }

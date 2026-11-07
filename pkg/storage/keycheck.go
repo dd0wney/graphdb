@@ -129,3 +129,31 @@ func writeFileAtomic(fsys vfs.FileSystem, path string, data []byte) error {
 	}
 	return nil
 }
+
+// checkKeyAtOpen compares the configured engine with keycheck.json before any
+// other open step touches the directory, so a wrong key is refused before a
+// WAL file, a snapshot or a rules file can be created or changed. An absent
+// file is not an error: the store predates the check, or is new. An Ephemeral
+// store never reads the directory.
+func (gs *GraphStorage) checkKeyAtOpen() error {
+	if gs.ephemeral {
+		return nil
+	}
+	path := keyCheckPath(gs.dataDir)
+	data, err := readFileWithFS(gs.fs, path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("key check: read %s: %w", path, err)
+	}
+	gs.keyCheckExisted = true
+	if gs.encryptionEngine == nil {
+		return fmt.Errorf("%w: %s exists, so this data directory was written with an encryption key", ErrEncryptionRequired, path)
+	}
+	if err := verifyKeyCheck(data, gs.encryptionEngine); err != nil {
+		return fmt.Errorf("data directory %s: %w", gs.dataDir, err)
+	}
+	gs.encryptionKeyProven = true
+	return nil
+}
