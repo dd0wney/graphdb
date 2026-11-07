@@ -524,12 +524,19 @@ func (gs *GraphStorage) SetEncryption(engine encryption.EncryptDecrypter, keyMan
 	gs.rulesMu.Lock()
 	defer gs.rulesMu.Unlock()
 
-	// Keep the original rules.json so a failed keycheck.json write can put it
-	// back. Re-sealing under the old engine instead would seal a file under a
-	// key this call never proved (the #721 hazard).
-	rulesBefore, err := gs.readRulesFileBytes()
+	// Keep the original bytes of both files so a failed keycheck.json write
+	// can put them back. Re-sealing under the old engine instead would seal a
+	// file under a key this call never proved (the #721 hazard). The
+	// keycheck.json write can fail after the file changed (the directory sync
+	// follows the rename or the remove), so that file needs a restore too.
+	rulesPath := uniquenessRulesPath(gs.dataDir)
+	rulesBefore, err := gs.readFileBytesOrNil(rulesPath)
 	if err != nil {
-		return fmt.Errorf("set encryption: %w", err)
+		return fmt.Errorf("set encryption: uniqueness rules: %w", err)
+	}
+	keyCheckBefore, err := gs.readFileBytesOrNil(keyCheckPath(gs.dataDir))
+	if err != nil {
+		return fmt.Errorf("set encryption: key check: %w", err)
 	}
 	wasPlaintext := gs.rulesFileWasPlaintext
 
@@ -537,10 +544,19 @@ func (gs *GraphStorage) SetEncryption(engine encryption.EncryptDecrypter, keyMan
 		return fmt.Errorf("set encryption: %w", err)
 	}
 	if err := gs.writeKeyCheck(engine); err != nil {
-		restoreErr := gs.restoreRulesFile(rulesBefore)
-		gs.rulesFileWasPlaintext = wasPlaintext
-		if restoreErr != nil {
-			return fmt.Errorf("set encryption: %w; restoring rules.json also failed, so rules.json and keycheck.json may be under different keys: %v", err, restoreErr)
+		oldEngine, _ := gs.rulesSealState()
+		kcRestoreErr := gs.restoreFileBytes(keyCheckPath(gs.dataDir), keyCheckBefore)
+		rulesRestoreErr := gs.restoreFileBytes(rulesPath, rulesBefore)
+		if rulesRestoreErr == nil {
+			gs.rulesFileWasPlaintext = wasPlaintext
+		}
+		if kcRestoreErr != nil || rulesRestoreErr != nil {
+			rulesState := "under the old key"
+			if rulesRestoreErr != nil {
+				rulesState = "under the new key"
+			}
+			return fmt.Errorf("set encryption: %w; the restore also failed (rules.json: %v; keycheck.json: %v), so rules.json is %s and keycheck.json is %s, and the data directory may refuse both keys",
+				err, rulesRestoreErr, kcRestoreErr, rulesState, gs.keyCheckState(oldEngine, engine))
 		}
 		return fmt.Errorf("set encryption: %w", err)
 	}

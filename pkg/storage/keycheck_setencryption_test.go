@@ -9,7 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/dd0wney/graphdb/pkg/encryption"
 	"github.com/dd0wney/graphdb/pkg/vfs"
+	"github.com/dd0wney/graphdb/pkg/vfs/vfstest"
 )
 
 func readKeyCheckFile(t *testing.T, dir string) []byte {
@@ -123,4 +125,136 @@ func TestSetEncryption_KeyCheckFailureRestoresRules(t *testing.T) {
 		t.Fatalf("reopen with the old engine: %v", err)
 	}
 	_ = re.Close()
+}
+
+const (
+	roleDir   vfstest.Role = "dir"
+	roleRules vfstest.Role = "rules"
+)
+
+// classifyDirAndRules puts opens of the data directory itself in roleDir, so
+// a test can fail the directory sync that follows a rename or a remove, and
+// opens of rules.json.new in roleRules.
+func classifyDirAndRules(dir string) vfstest.Classifier {
+	return func(op vfstest.Op, name string, _ int) vfstest.Role {
+		switch {
+		case filepath.Clean(name) == filepath.Clean(dir):
+			return roleDir
+		case strings.HasSuffix(name, "rules.json.new"):
+			return roleRules
+		}
+		return vfstest.RoleUnknown
+	}
+}
+
+func openWithFS(t *testing.T, dir string, e *encryption.Engine, fsys vfs.FileSystem) *GraphStorage {
+	t.Helper()
+	cfg := encryptedRulesConfig(dir, e)
+	cfg.FS = fsys
+	gs, err := NewGraphStorageWithConfig(cfg)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	return gs
+}
+
+func assertOpensWith(t *testing.T, dir string, e *encryption.Engine) {
+	t.Helper()
+	re, err := NewGraphStorageWithConfig(encryptedRulesConfig(dir, e))
+	if err != nil {
+		t.Fatalf("reopen with the original engine: %v", err)
+	}
+	_ = re.Close()
+}
+
+// The directory sync follows the keycheck.json rename, so the failure comes
+// after the file changed. SetEncryption must put keycheck.json back too.
+func TestSetEncryption_KeyCheckSyncFailureRestoresBothFiles(t *testing.T) {
+	dir := t.TempDir()
+	e1 := testEncryptionEngine(t)
+	registerAndClose(t, encryptedRulesConfig(dir, e1), sealedTestRule)
+	rulesBefore := readRulesFile(t, dir)
+	keyCheckBefore := readKeyCheckFile(t, dir)
+
+	rfs := vfstest.NewRoles(vfs.Default(), "dirsync", classifyDirAndRules(dir))
+	gs := openWithFS(t, dir, e1, rfs)
+	// Directory opens during SetEncryption: #1 rules.json publish, #2 keycheck.json publish.
+	rfs.FailAtKey(vfstest.Key{Role: roleDir, Op: vfstest.OpOpen, Nth: 2})
+	err := gs.SetEncryption(otherEncryptionEngine(t, "n"), &mockKeyProvider{})
+	if !rfs.Fired() {
+		t.Fatal("the injected directory-open failure never fired")
+	}
+	if err == nil {
+		_ = gs.Close()
+		t.Fatal("SetEncryption: want an error, got nil")
+	}
+	if got := readRulesFile(t, dir); !bytes.Equal(got, rulesBefore) {
+		t.Error("rules.json bytes changed after the failed SetEncryption")
+	}
+	if got := readKeyCheckFile(t, dir); !bytes.Equal(got, keyCheckBefore) {
+		t.Error("keycheck.json bytes changed after the failed call")
+	}
+	if err := gs.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	assertOpensWith(t, dir, e1)
+}
+
+// The nil-engine path removes keycheck.json, then syncs the directory. Fail
+// the sync, so the file is already gone when the error returns.
+func TestSetEncryption_NilKeyCheckFailureRestoresRules(t *testing.T) {
+	dir := t.TempDir()
+	e1 := testEncryptionEngine(t)
+	registerAndClose(t, encryptedRulesConfig(dir, e1), sealedTestRule)
+	rulesBefore := readRulesFile(t, dir)
+	keyCheckBefore := readKeyCheckFile(t, dir)
+
+	rfs := vfstest.NewRoles(vfs.Default(), "dirsync", classifyDirAndRules(dir))
+	gs := openWithFS(t, dir, e1, rfs)
+	// Directory opens during SetEncryption(nil): #1 rules.json publish, #2 after the remove.
+	rfs.FailAtKey(vfstest.Key{Role: roleDir, Op: vfstest.OpOpen, Nth: 2})
+	err := gs.SetEncryption(nil, nil)
+	if !rfs.Fired() {
+		t.Fatal("the injected directory-open failure never fired")
+	}
+	if err == nil {
+		_ = gs.Close()
+		t.Fatal("SetEncryption(nil): want an error, got nil")
+	}
+	if got := readRulesFile(t, dir); !bytes.Equal(got, rulesBefore) {
+		t.Error("rules.json bytes changed after the failed SetEncryption(nil)")
+	}
+	if got := readKeyCheckFile(t, dir); !bytes.Equal(got, keyCheckBefore) {
+		t.Error("keycheck.json bytes changed after the failed call")
+	}
+	if err := gs.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	assertOpensWith(t, dir, e1)
+}
+
+// When the restore of rules.json also fails, the error names both files and
+// the key each one is under.
+func TestSetEncryption_DoubleFailureNamesBothFilesAndKeys(t *testing.T) {
+	dir := t.TempDir()
+	e1 := testEncryptionEngine(t)
+	registerAndClose(t, encryptedRulesConfig(dir, e1), sealedTestRule)
+
+	rfs := vfstest.NewRoles(vfs.Default(), "rules", classifyDirAndRules(dir))
+	kfs := &switchFailFS{FileSystem: rfs}
+	gs := openWithFS(t, dir, e1, kfs)
+	defer func() { _ = gs.Close() }()
+	kfs.armed.Store(true)
+	// rules.json.new opens: #1 the rewrite, #2 the restore.
+	rfs.FailAtKey(vfstest.Key{Role: roleRules, Op: vfstest.OpOpen, Nth: 2})
+	err := gs.SetEncryption(otherEncryptionEngine(t, "n"), &mockKeyProvider{})
+	kfs.armed.Store(false)
+	if err == nil {
+		t.Fatal("SetEncryption: want an error, got nil")
+	}
+	for _, want := range []string{"rules.json is under the new key", "keycheck.json is under the old key"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
 }

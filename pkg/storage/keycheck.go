@@ -158,25 +158,27 @@ func (gs *GraphStorage) checkKeyAtOpen() error {
 	return nil
 }
 
-// readRulesFileBytes returns the bytes of rules.json, or nil when the file is
-// absent. Caller holds rulesMu.
-func (gs *GraphStorage) readRulesFileBytes() ([]byte, error) {
-	path := uniquenessRulesPath(gs.dataDir)
+// readFileBytesOrNil returns the bytes of path, or nil when the file is
+// absent.
+func (gs *GraphStorage) readFileBytesOrNil(path string) ([]byte, error) {
 	data, err := readFileWithFS(gs.fs, path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("uniqueness rules: read %s: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	return data, nil
 }
 
-// restoreRulesFile puts rules.json back to its original bytes with the same
-// crash-safe write, or removes it when it was absent (original is nil).
-// Caller holds rulesMu.
-func (gs *GraphStorage) restoreRulesFile(original []byte) error {
-	path := uniquenessRulesPath(gs.dataDir)
+// restoreFileBytes puts path back to its original bytes with the same
+// crash-safe write, or removes it when it was absent (original is nil). A file
+// that already holds the original bytes is left alone, so a restore does not
+// repeat the write that just failed.
+func (gs *GraphStorage) restoreFileBytes(path string, original []byte) error {
+	if current, err := gs.readFileBytesOrNil(path); err == nil && bytes.Equal(current, original) && (current != nil) == (original != nil) {
+		return nil
+	}
 	if original != nil {
 		return writeFileAtomic(gs.fs, path, original)
 	}
@@ -184,4 +186,21 @@ func (gs *GraphStorage) restoreRulesFile(original []byte) error {
 		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	return vfs.SyncParentDir(gs.fs, path)
+}
+
+// keyCheckState names the key keycheck.json is under right now, by reading it.
+// It is used only to word an error, so a read failure reports "unknown".
+func (gs *GraphStorage) keyCheckState(oldEngine, newEngine encryption.EncryptDecrypter) string {
+	data, err := gs.readFileBytesOrNil(keyCheckPath(gs.dataDir))
+	switch {
+	case err != nil:
+		return "in an unknown state"
+	case data == nil:
+		return "absent"
+	case oldEngine != nil && verifyKeyCheck(data, oldEngine) == nil:
+		return "under the old key"
+	case newEngine != nil && verifyKeyCheck(data, newEngine) == nil:
+		return "under the new key"
+	}
+	return "in an unknown state"
 }
