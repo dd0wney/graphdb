@@ -433,6 +433,35 @@ encryption:
 - `graphdb_key_cache_hits_total`
 - `graphdb_key_cache_misses_total`
 
+## Key check
+
+An encrypted store records its key in a fourth file, `keycheck.json`, in the data directory.
+The format is `{"version": 1, "sealed": "<base64>"}`. The sealed value is the engine's
+encryption of the prefix `graphdb-keycheck-v1\n` followed by 32 random bytes. The check passes
+when the engine decrypts the value and the result starts with the prefix. The file has its own
+version field, independent of the snapshot formats and of `rules.json`. The full design is in
+`SPEC_encryption_key_check_2026-11-07.md`.
+
+**Open order.** The check runs after the data-directory lock and before the WAL and edge-store
+constructors, so a wrong-key open creates no file. A key that does not decrypt the file gives
+`ErrEncryptionKeyMismatch`. A file that cannot be parsed, or has an unknown version, gives
+`ErrKeyCheckDamaged` and is never rewritten. A file with no engine configured gives
+`ErrEncryptionRequired`. The write runs as the last step of a successful open, after every load,
+the WAL purge and the sealing of `rules.json`. It writes only when a ciphertext artefact proved
+the key or no ciphertext artefact exists. A failed write fails the open.
+
+**SetEncryption.** `SetEncryption` rewrites `keycheck.json` under the new engine (or removes it
+for a nil engine) together with `rules.json`. If the second write fails, it restores the original
+bytes of the first file and returns the error. It never re-seals under the old engine.
+
+**Backup.** `graphdb-admin backup` includes `keycheck.json` when it exists, so a restored
+directory still refuses a wrong key.
+
+**Residual risk.** A directory last written by a binary from before this change, with no
+ciphertext in it, accepts the first key it is opened with. That open writes `keycheck.json`
+under the key it was given. Nothing on disk records the earlier key. The risk ends once each
+store is opened once by a binary that includes the key check.
+
 ## References
 
 - NIST SP 800-38D: AES-GCM specification

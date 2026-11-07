@@ -126,6 +126,13 @@ Restore is an offline operation — the server must be stopped before replacing 
    set — restoring an `mmap` snapshot into a JSON-mode server (or vice versa)
    would silently load an empty graph.
 
+   An encrypted store keeps a `keycheck.json` in its data directory, and the
+   archive carries it. `restore --force` leaves any file that is not in the
+   archive. If you restore an archive that has no `keycheck.json` over a
+   directory whose `keycheck.json` came from another key, the stale file stays
+   and the open refuses the right key with `ErrEncryptionKeyMismatch`. Remove
+   `/data/keycheck.json` first. The open writes a new one.
+
    **Manual fallback** (no integrity/mode check): `rm -rf /data/*` then
    `tar xzf backup.tar.gz -C /data`. Verify first with `graphdb-admin backup
    verify backup.tar.gz`.

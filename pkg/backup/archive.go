@@ -98,7 +98,7 @@ func walkFilesWithFS(fsys vfs.FileSystem, root string, visit func(path string) e
 }
 
 // entriesWithFS lists the files (relative to dataDir) that constitute a
-// restorable backup: the snapshot file, rules.json if present, plus the
+// restorable backup: the snapshot file, rules.json and keycheck.json if present, plus the
 // wal/, auth/, lsa/, and edgestore/ trees. Transient *.tmp files are
 // skipped.
 func entriesWithFS(fsys vfs.FileSystem, dataDir string) (files []string, snapshotMode string, err error) {
@@ -116,6 +116,12 @@ func entriesWithFS(fsys vfs.FileSystem, dataDir string) (files []string, snapsho
 	// snapshot file itself: a store that never registered a rule has none.
 	if fileExistsWithFS(fsys, filepath.Join(dataDir, "rules.json")) {
 		files = append(files, "rules.json")
+	}
+	// keycheck.json is the fourth artefact, written only by an encrypted
+	// store. Without it a restored directory would accept any key on its
+	// first open, so the backup must carry it. Optional, like rules.json.
+	if fileExistsWithFS(fsys, filepath.Join(dataDir, "keycheck.json")) {
+		files = append(files, "keycheck.json")
 	}
 	for _, dir := range []string{"wal", "auth", "lsa", "edgestore"} {
 		full := filepath.Join(dataDir, dir)

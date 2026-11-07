@@ -393,6 +393,15 @@ version 2 that only an encrypted store writes. Within the 1.x promise in
 `docs/STABILITY_POLICY.md`, which does not cover the Go packages.
 
 ### Security
+- **An encrypted store refuses a wrong key at open, and a backup carries the check.** A new file,
+  `keycheck.json`, holds a random value sealed under the store's engine. An open checks it after
+  the data-directory lock and before any WAL or edge-store file is created. A key that does not
+  decrypt it fails with `ErrEncryptionKeyMismatch`. A file that cannot be parsed fails with
+  `ErrKeyCheckDamaged` and is never rewritten. A directory with `keycheck.json` opened with no
+  engine fails with `ErrEncryptionRequired`. The file is written at the end of a successful open,
+  `SetEncryption` keeps it in step, and `graphdb-admin backup` includes it. Residual risk: a
+  directory last written by an older binary that holds no ciphertext accepts the first key it is
+  given, because nothing on disk records the earlier key.
 - **An encrypted store seals `rules.json`.** The uniqueness-rule registry was written in plaintext,
   so rule names, labels and property keys were readable on disk and in a backup. An encrypted
   store now writes version 2, `{"version":2,"sealed":"<base64>"}`, the version 1 document sealed
