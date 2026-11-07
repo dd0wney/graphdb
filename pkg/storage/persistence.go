@@ -543,6 +543,10 @@ func (gs *GraphStorage) SetEncryption(engine encryption.EncryptDecrypter, keyMan
 	if err := gs.rewriteUniquenessRulesForEngine(engine); err != nil {
 		return fmt.Errorf("set encryption: %w", err)
 	}
+	rulesAfter, err := gs.readFileBytesOrNil(rulesPath)
+	if err != nil {
+		rulesAfter = nil // only used to word an error; an unreadable file reports as unknown
+	}
 	if err := gs.writeKeyCheck(engine); err != nil {
 		oldEngine, _ := gs.rulesSealState()
 		kcRestoreErr := gs.restoreFileBytes(keyCheckPath(gs.dataDir), keyCheckBefore)
@@ -551,10 +555,7 @@ func (gs *GraphStorage) SetEncryption(engine encryption.EncryptDecrypter, keyMan
 			gs.rulesFileWasPlaintext = wasPlaintext
 		}
 		if kcRestoreErr != nil || rulesRestoreErr != nil {
-			rulesState := "under the old key"
-			if rulesRestoreErr != nil {
-				rulesState = "under the new key"
-			}
+			rulesState := gs.rulesFileState(rulesBefore, rulesAfter)
 			return fmt.Errorf("set encryption: %w; the restore also failed (rules.json: %v; keycheck.json: %v), so rules.json is %s and keycheck.json is %s, and the data directory may refuse both keys",
 				err, rulesRestoreErr, kcRestoreErr, rulesState, gs.keyCheckState(oldEngine, engine))
 		}

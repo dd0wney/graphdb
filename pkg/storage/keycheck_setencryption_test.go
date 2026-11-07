@@ -258,3 +258,36 @@ func TestSetEncryption_DoubleFailureNamesBothFilesAndKeys(t *testing.T) {
 		}
 	}
 }
+
+// The rules.json restore can fail at the directory sync after its rename. The
+// file then holds its original bytes, and the error must say so.
+func TestSetEncryption_DoubleFailureReportsRestoredRulesAsOldKey(t *testing.T) {
+	dir := t.TempDir()
+	e1 := testEncryptionEngine(t)
+	registerAndClose(t, encryptedRulesConfig(dir, e1), sealedTestRule)
+	rulesBefore := readRulesFile(t, dir)
+
+	rfs := vfstest.NewRoles(vfs.Default(), "rules", classifyDirAndRules(dir))
+	kfs := &switchFailFS{FileSystem: rfs}
+	gs := openWithFS(t, dir, e1, kfs)
+	defer func() { _ = gs.Close() }()
+	kfs.armed.Store(true)
+	// Directory opens: #1 the rules.json rewrite, #2 the rules.json restore.
+	rfs.FailAtKey(vfstest.Key{Role: roleDir, Op: vfstest.OpOpen, Nth: 2})
+	err := gs.SetEncryption(otherEncryptionEngine(t, "n"), &mockKeyProvider{})
+	kfs.armed.Store(false)
+	if !rfs.Fired() {
+		t.Fatal("the injected directory-open failure never fired")
+	}
+	if err == nil {
+		t.Fatal("SetEncryption: want an error, got nil")
+	}
+	if got := readRulesFile(t, dir); !bytes.Equal(got, rulesBefore) {
+		t.Fatal("precondition: rules.json should hold its original bytes after the rename")
+	}
+	for _, want := range []string{"rules.json is under the old key", "keycheck.json is under the old key"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+}

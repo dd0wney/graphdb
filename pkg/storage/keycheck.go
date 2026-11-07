@@ -204,3 +204,19 @@ func (gs *GraphStorage) keyCheckState(oldEngine, newEngine encryption.EncryptDec
 	}
 	return "in an unknown state"
 }
+
+// rulesFileState names the key rules.json is under right now, by reading it
+// and comparing the bytes with the original and the rewritten file. It is used
+// only to word an error, so a read failure reports "unknown".
+func (gs *GraphStorage) rulesFileState(before, after []byte) string {
+	current, err := gs.readFileBytesOrNil(uniquenessRulesPath(gs.dataDir))
+	switch {
+	case err != nil:
+		return "in an unknown state"
+	case bytes.Equal(current, before) && (current != nil) == (before != nil):
+		return "under the old key"
+	case bytes.Equal(current, after) && (current != nil) == (after != nil):
+		return "under the new key"
+	}
+	return "in an unknown state"
+}
