@@ -152,6 +152,12 @@ func NewGraphStorageWithConfig(config StorageConfig) (*GraphStorage, error) {
 		}
 	}
 
+	// Compare the key with keycheck.json before any WAL constructor, snapshot
+	// load or rules write can create or change a file under a wrong key.
+	if err := gs.checkKeyAtOpen(); err != nil {
+		return nil, err
+	}
+
 	// Initialize WAL (compressed, batched, or regular) - skip in bulk import
 	// mode and for an Ephemeral store, neither of which replays one.
 	if !config.BulkImportMode && !config.Ephemeral {
@@ -358,6 +364,13 @@ func NewGraphStorageWithConfig(config StorageConfig) (*GraphStorage, error) {
 	}
 	if err := gs.sealPlaintextRulesAfterOpen(); err != nil {
 		return nil, err
+	}
+	// Reaching here under an engine means the open either proved the key or
+	// found no ciphertext to contradict it, so the engine may define the check.
+	if gs.encryptionEngine != nil && !gs.ephemeral && !gs.keyCheckExisted {
+		if err := gs.writeKeyCheck(gs.encryptionEngine); err != nil {
+			return nil, fmt.Errorf("failed to write keycheck.json: %w", err)
+		}
 	}
 
 	// Everything that construction can log is logged now (replay, the

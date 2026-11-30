@@ -457,6 +457,19 @@ func IsClosed(err error) bool {
 // this process or another, holds the data directory.
 var ErrDataDirLocked = errors.New("data directory is locked by another open store")
 
+// ErrEncryptionKeyMismatch means the configured encryption key does not open
+// the key-check file of the data directory. The refusal is loud on purpose: a
+// wrong key must not look like an empty or a corrupt store.
+var ErrEncryptionKeyMismatch = errors.New("the encryption key does not match this data directory")
+
+// ErrKeyCheckDamaged means keycheck.json exists but cannot be parsed. It is a
+// different fault from a wrong key, so the two have separate sentinels.
+var ErrKeyCheckDamaged = errors.New("keycheck.json is damaged")
+
+// ErrEncryptionRequired means the data directory holds a key-check file but no
+// encryption engine is configured.
+var ErrEncryptionRequired = errors.New("the data directory is encrypted but no encryption engine is configured")
+
 // DataDirLockedError is returned by NewGraphStorageWithConfig when another open
 // store holds the lock on the data directory. Two stores on one directory each
 // append to the WAL and each write the snapshot on Close, so the second Close

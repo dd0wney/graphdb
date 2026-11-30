@@ -77,6 +77,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WHERE` after `RETURN` was already refused; only its message changes.
 
 ### Security
+- **An encrypted store refuses a wrong key at open, and a backup carries the check.** A new file,
+  `keycheck.json`, holds a random value sealed under the store's engine. An open checks it after
+  the data-directory lock and before any WAL or edge-store file is created. A key that does not
+  decrypt it fails with `ErrEncryptionKeyMismatch`. A file that cannot be parsed fails with
+  `ErrKeyCheckDamaged`, and an open never rewrites a damaged file. A directory with
+  `keycheck.json` opened with no engine fails with `ErrEncryptionRequired`. The file is written
+  after `rules.json` is sealed, as the last step of an open that can fail. `SetEncryption` keeps
+  it in step, and restores the original `keycheck.json` and `rules.json` if either write fails,
+  and `graphdb-admin backup` includes it. Residual risk: a directory last written by an older
+  binary that holds no ciphertext accepts the first key it is given, because nothing on disk
+  records the earlier key.
 - **The development `docker-compose.yml` no longer publishes its ports to the network.** The server
   (8080), the license server (8082) and Postgres (5432) were published on every network interface.
   That file sets a public default `JWT_SECRET`, with which anyone who could reach the server could sign

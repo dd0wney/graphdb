@@ -512,8 +512,10 @@ func (gs *GraphStorage) loadFromDisk() error {
 //
 // It writes rules.json again in the same call, sealed under the new engine, or
 // as version 1 when engine is nil, so the registry never stays under the old
-// key. The write comes first: when it fails, SetEncryption returns the error
-// and changes nothing, so the engine, rules.json and memory stay consistent.
+// key. It writes keycheck.json the same way (removed for a nil engine). When
+// either write fails, SetEncryption puts the original bytes of both files back
+// and returns the error, so the engine, both files and memory stay
+// consistent.
 // The snapshot is not written here. The next snapshot or Close writes it under
 // the new engine (json_snapshot_clean.go).
 //
@@ -521,7 +523,52 @@ func (gs *GraphStorage) loadFromDisk() error {
 func (gs *GraphStorage) SetEncryption(engine encryption.EncryptDecrypter, keyManager encryption.KeyProvider) error {
 	gs.rulesMu.Lock()
 	defer gs.rulesMu.Unlock()
+
+	// Keep the original bytes of both files so a failed keycheck.json write
+	// can put them back. Re-sealing under the old engine instead would seal a
+	// file under a key this call never proved (the #721 hazard). The
+	// keycheck.json write can fail after the file changed (the directory sync
+	// follows the rename or the remove), so that file needs a restore too.
+	rulesPath := uniquenessRulesPath(gs.dataDir)
+	rulesBefore, err := gs.readFileBytesOrNil(rulesPath)
+	if err != nil {
+		return fmt.Errorf("set encryption: uniqueness rules: %w", err)
+	}
+	keyCheckBefore, err := gs.readFileBytesOrNil(keyCheckPath(gs.dataDir))
+	if err != nil {
+		return fmt.Errorf("set encryption: key check: %w", err)
+	}
+	wasPlaintext := gs.rulesFileWasPlaintext
+
 	if err := gs.rewriteUniquenessRulesForEngine(engine); err != nil {
+		// The rewrite can fail after its rename (the directory sync follows
+		// it), so rules.json may already be under the new key while
+		// keycheck.json is still under the old one.
+		rulesRestoreErr := gs.restoreFileBytes(rulesPath, rulesBefore)
+		if rulesRestoreErr == nil {
+			gs.rulesFileWasPlaintext = wasPlaintext
+			return fmt.Errorf("set encryption: %w", err)
+		}
+		oldEngine, _ := gs.rulesSealState()
+		return fmt.Errorf("set encryption: %w; the restore also failed (rules.json: %v), so rules.json is %s and keycheck.json is %s, and the data directory may refuse both keys",
+			err, rulesRestoreErr, gs.rulesFileState(rulesBefore, nil), gs.keyCheckState(oldEngine, engine))
+	}
+	rulesAfter, err := gs.readFileBytesOrNil(rulesPath)
+	if err != nil {
+		rulesAfter = nil // only used to word an error; an unreadable file reports as unknown
+	}
+	if err := gs.writeKeyCheck(engine); err != nil {
+		oldEngine, _ := gs.rulesSealState()
+		kcRestoreErr := gs.restoreFileBytes(keyCheckPath(gs.dataDir), keyCheckBefore)
+		rulesRestoreErr := gs.restoreFileBytes(rulesPath, rulesBefore)
+		if rulesRestoreErr == nil {
+			gs.rulesFileWasPlaintext = wasPlaintext
+		}
+		if kcRestoreErr != nil || rulesRestoreErr != nil {
+			rulesState := gs.rulesFileState(rulesBefore, rulesAfter)
+			return fmt.Errorf("set encryption: %w; the restore also failed (rules.json: %v; keycheck.json: %v), so rules.json is %s and keycheck.json is %s, and the data directory may refuse both keys",
+				err, rulesRestoreErr, kcRestoreErr, rulesState, gs.keyCheckState(oldEngine, engine))
+		}
 		return fmt.Errorf("set encryption: %w", err)
 	}
 
