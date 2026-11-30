@@ -15,9 +15,11 @@ const (
 	invalidColumnName = "<invalid>"
 )
 
-// orderByColKey returns the map key for an ORDER BY expression.
-// Bare variables (empty Property) use just the variable name to match aliases.
-func orderByColKey(expr *PropertyExpression) string {
+// exprColumnName is the one place that formats the name of a variable with an
+// optional property: "n" for a bare variable, "n.name" for a property. The
+// column name, the row key, the aggregate key and the ORDER BY lookup must all
+// use it, or a row key stops matching its column.
+func exprColumnName(expr *PropertyExpression) string {
 	if expr.Property == "" {
 		return expr.Variable
 	}
@@ -32,7 +34,7 @@ func buildColumnName(item *ReturnItem) string {
 
 	if item.Aggregate != "" {
 		if item.Expression != nil {
-			return fmt.Sprintf("%s(%s.%s)", item.Aggregate, item.Expression.Variable, item.Expression.Property)
+			return fmt.Sprintf("%s(%s)", item.Aggregate, exprColumnName(item.Expression))
 		}
 		return fmt.Sprintf("%s(*)", item.Aggregate)
 	}
@@ -47,7 +49,7 @@ func buildColumnName(item *ReturnItem) string {
 	}
 
 	if item.Expression != nil {
-		return fmt.Sprintf("%s.%s", item.Expression.Variable, item.Expression.Property)
+		return exprColumnName(item.Expression)
 	}
 
 	return invalidColumnName
@@ -59,10 +61,14 @@ func (e *Executor) buildResultSet(ctx *ExecutionContext, returnClause *ReturnCla
 		return nil, err
 	}
 
+	if err := checkOrderByExpressions(returnClause); err != nil {
+		return nil, err
+	}
+
 	// Group when the query says GROUP BY, or, as openCypher does, when it
 	// aggregates next to a non-aggregate item: that item is a grouping key.
 	if len(returnClause.GroupBy) > 0 || (hasAggregates(returnClause.Items) && len(nonAggregateItems(returnClause.Items)) > 0) {
-		return e.buildGroupedResultSet(ctx, returnClause, limit, skip), nil
+		return e.buildGroupedResultSet(ctx, returnClause, limit, skip)
 	}
 
 	// Aggregates with no key: one row over all bindings.
@@ -71,7 +77,34 @@ func (e *Executor) buildResultSet(ctx *ExecutionContext, returnClause *ReturnCla
 	}
 
 	// Build regular results
-	return e.buildRegularResultSet(ctx, returnClause, limit, skip), nil
+	return e.buildRegularResultSet(ctx, returnClause, limit, skip)
+}
+
+// checkOrderByExpressions refuses an ORDER BY expression on a path that cannot
+// evaluate it. Only the plain path has a binding per row to evaluate against.
+// After an aggregate or DISTINCT a row is a result row, not a binding, and
+// openCypher lets ORDER BY name only a returned column there. Sorting by
+// nothing, in silence, is the defect this check prevents.
+func checkOrderByExpressions(rc *ReturnClause) error {
+	if !hasOrderByExpression(rc.OrderBy) {
+		return nil
+	}
+	if len(rc.GroupBy) > 0 || hasAggregates(rc.Items) {
+		return refusef("ORDER BY with an expression is not supported after an aggregate; order by a returned column or alias")
+	}
+	if rc.Distinct {
+		return refusef("ORDER BY with an expression is not supported with DISTINCT; order by a returned column or alias")
+	}
+	return nil
+}
+
+func hasOrderByExpression(orderBy []*OrderByItem) bool {
+	for _, ob := range orderBy {
+		if ob.ValueExpr != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // checkAggregateInputs refuses sum, avg, min or max of a node or a
@@ -125,7 +158,7 @@ func (e *Executor) buildAggregateResultSet(ctx *ExecutionContext, returnClause *
 // first appear, and each output row takes its key columns from the first
 // binding of its group, so a key keeps its type: an int stays an int, a node
 // stays a node.
-func (e *Executor) buildGroupedResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit, skip int) *ResultSet {
+func (e *Executor) buildGroupedResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit, skip int) (*ResultSet, error) {
 	resultSet := &ResultSet{
 		Columns: make([]string, 0, len(returnClause.Items)),
 		Rows:    make([]map[string]any, 0),
@@ -141,43 +174,40 @@ func (e *Executor) buildGroupedResultSet(ctx *ExecutionContext, returnClause *Re
 		keyCols[i] = buildColumnName(item)
 	}
 
-	type group struct {
-		first   *BindingSet
-		members []*BindingSet
-	}
-	var order []*group
-	byKey := make(map[string]*group)
-	for _, binding := range ctx.results {
+	order, err := groupBindings(ctx.results, func(binding *BindingSet) ([]any, error) {
 		var parts []any
 		if len(returnClause.GroupBy) > 0 {
 			for _, expr := range returnClause.GroupBy {
 				parts = append(parts, e.extractValueFromBinding(binding, expr, computer))
 			}
-		} else {
-			row := e.buildRow(binding, keyItems, keyCols, computer)
-			for _, col := range keyCols {
-				parts = append(parts, row[col])
-			}
+			return parts, nil
 		}
-		key := groupKey(parts)
-		g, ok := byKey[key]
-		if !ok {
-			g = &group{first: binding}
-			byKey[key] = g
-			order = append(order, g)
+		row, err := e.buildRow(binding, keyItems, keyCols, computer)
+		if err != nil {
+			return nil, err
 		}
-		g.members = append(g.members, binding)
+		for _, col := range keyCols {
+			parts = append(parts, row[col])
+		}
+		return parts, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	for _, g := range order {
 		row := computer.ComputeAggregates(ctx.aggregationContext(g.members), returnClause.Items)
-		for col, val := range e.buildRow(g.first, keyItems, keyCols, computer) {
+		keyRow, err := e.buildRow(g.first, keyItems, keyCols, computer)
+		if err != nil {
+			return nil, err
+		}
+		for col, val := range keyRow {
 			row[col] = val
 		}
 		// GROUP BY expressions are also columns under their own name, as
 		// they were before implicit grouping existed.
 		for _, expr := range returnClause.GroupBy {
-			name := fmt.Sprintf("%s.%s", expr.Variable, expr.Property)
+			name := exprColumnName(expr)
 			if _, present := row[name]; !present {
 				row[name] = e.extractValueFromBinding(g.first, expr, computer)
 			}
@@ -193,7 +223,7 @@ func (e *Executor) buildGroupedResultSet(ctx *ExecutionContext, returnClause *Re
 		if ob.Expression == nil {
 			continue
 		}
-		name := orderByColKey(ob.Expression)
+		name := exprColumnName(ob.Expression)
 		col := groupedOrderColumn(returnClause, ob.Expression)
 		if col == "" || col == name {
 			continue
@@ -212,7 +242,38 @@ func (e *Executor) buildGroupedResultSet(ctx *ExecutionContext, returnClause *Re
 			delete(row, col)
 		}
 	}
-	return resultSet
+	return resultSet, nil
+}
+
+// bindingGroup is the bindings that share one grouping key. The first one is
+// kept because a group's key columns are read from it.
+type bindingGroup struct {
+	first   *BindingSet
+	members []*BindingSet
+}
+
+// groupBindings splits bindings into groups by the key values keyParts returns.
+// RETURN and WITH both group through it, so they cannot disagree on what makes
+// two keys equal (see groupKey). Groups keep the order in which their first
+// member appears.
+func groupBindings(bindings []*BindingSet, keyParts func(*BindingSet) ([]any, error)) ([]*bindingGroup, error) {
+	var order []*bindingGroup
+	byKey := make(map[string]*bindingGroup)
+	for _, binding := range bindings {
+		parts, err := keyParts(binding)
+		if err != nil {
+			return nil, err
+		}
+		key := groupKey(parts)
+		g, ok := byKey[key]
+		if !ok {
+			g = &bindingGroup{first: binding}
+			byKey[key] = g
+			order = append(order, g)
+		}
+		g.members = append(g.members, binding)
+	}
+	return order, nil
 }
 
 // nonAggregateItems returns the RETURN items that are grouping keys.
@@ -308,7 +369,7 @@ func canonicalFloat(f float64) string {
 }
 
 // buildRegularResultSet builds results for regular (non-aggregate) queries
-func (e *Executor) buildRegularResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit, skip int) *ResultSet {
+func (e *Executor) buildRegularResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit, skip int) (*ResultSet, error) {
 	resultSet := &ResultSet{
 		Columns: make([]string, 0),
 		Rows:    make([]map[string]any, 0),
@@ -328,7 +389,7 @@ func (e *Executor) buildRegularResultSet(ctx *ExecutionContext, returnClause *Re
 		}
 		for _, ob := range returnClause.OrderBy {
 			if ob.Expression != nil {
-				name := orderByColKey(ob.Expression)
+				name := exprColumnName(ob.Expression)
 				if !colSet[name] {
 					extraSortCols = append(extraSortCols, name)
 					colSet[name] = true
@@ -337,13 +398,35 @@ func (e *Executor) buildRegularResultSet(ctx *ExecutionContext, returnClause *Re
 		}
 	}
 
+	// An expression has no column name, so its value goes in the row under a
+	// key that no query can write (it starts with NUL) and leaves with the
+	// other sort columns.
+	exprOrder := hasOrderByExpression(returnClause.OrderBy)
+	var sortKeys []string
+	if exprOrder {
+		sortKeys = orderByKeys(returnClause.OrderBy)
+		for i, ob := range returnClause.OrderBy {
+			if ob.ValueExpr != nil {
+				extraSortCols = append(extraSortCols, sortKeys[i])
+			}
+		}
+	}
+
 	// Build rows with extra sort columns injected from bindings
 	computer := &AggregationComputer{}
 	for _, binding := range ctx.results {
-		row := e.buildRow(binding, returnClause.Items, resultSet.Columns, computer)
+		row, err := e.buildRow(binding, returnClause.Items, resultSet.Columns, computer)
+		if err != nil {
+			return nil, err
+		}
+		if exprOrder {
+			if err := addOrderByExpressionValues(row, binding, returnClause, sortKeys); err != nil {
+				return nil, err
+			}
+		}
 		for _, ob := range returnClause.OrderBy {
 			if ob.Expression != nil {
-				name := orderByColKey(ob.Expression)
+				name := exprColumnName(ob.Expression)
 				if _, exists := row[name]; !exists {
 					row[name] = e.extractValueFromBinding(binding, ob.Expression, computer)
 				}
@@ -362,11 +445,39 @@ func (e *Executor) buildRegularResultSet(ctx *ExecutionContext, returnClause *Re
 		}
 	}
 
-	return resultSet
+	return resultSet, nil
+}
+
+// addOrderByExpressionValues evaluates each ORDER BY expression once for the
+// row and stores the value under its sort key. The expression reads the
+// variables of the binding and the aliases of RETURN. An alias wins over a
+// variable of the same name, as in openCypher: after RETURN p.age AS p, the
+// name p in ORDER BY means the age.
+func addOrderByExpressionValues(row map[string]any, binding *BindingSet, rc *ReturnClause, sortKeys []string) error {
+	scope := make(map[string]any, len(binding.bindings)+len(rc.Items))
+	for name, v := range binding.bindings {
+		scope[name] = v
+	}
+	for _, item := range rc.Items {
+		if item.Alias != "" {
+			scope[item.Alias] = row[item.Alias]
+		}
+	}
+	for i, ob := range rc.OrderBy {
+		if ob.ValueExpr == nil {
+			continue
+		}
+		v, err := evalOperand(ob.ValueExpr, scope)
+		if err != nil {
+			return err
+		}
+		row[sortKeys[i]] = v
+	}
+	return nil
 }
 
 // buildRow builds a single result row from a binding
-func (e *Executor) buildRow(binding *BindingSet, items []*ReturnItem, columns []string, computer *AggregationComputer) map[string]any {
+func (e *Executor) buildRow(binding *BindingSet, items []*ReturnItem, columns []string, computer *AggregationComputer) (map[string]any, error) {
 	row := make(map[string]any)
 
 	for i, item := range items {
@@ -374,7 +485,11 @@ func (e *Executor) buildRow(binding *BindingSet, items []*ReturnItem, columns []
 
 		// ValueExpr takes precedence (e.g. function calls)
 		if item.ValueExpr != nil {
-			row[columnName] = extractValue(item.ValueExpr, binding.bindings)
+			v, err := evalOperand(item.ValueExpr, binding.bindings)
+			if err != nil {
+				return nil, err
+			}
+			row[columnName] = v
 			continue
 		}
 
@@ -384,7 +499,7 @@ func (e *Executor) buildRow(binding *BindingSet, items []*ReturnItem, columns []
 		}
 	}
 
-	return row
+	return row, nil
 }
 
 // extractValueFromBinding extracts a value from a binding based on expression

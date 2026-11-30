@@ -267,14 +267,15 @@ func TestCypherReturn_ListAndMapRoundTrip(t *testing.T) {
 // removes the property, so a typo in a parameter name deleted data with a 200.
 func TestCypherSet_FailedValueRefusesAndKeepsProperty(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		query  string
-		params map[string]any
+		name       string
+		query      string
+		params     map[string]any
+		wantStatus int // 0 means any status but 200
 	}{
-		{"missing parameter, others bound", "MATCH (n:Probe) SET n.x = $missing", map[string]any{"other": 1.0}},
-		{"missing parameter, none bound", "MATCH (n:Probe) SET n.x = $missing", nil},
-		{"missing parameter in MERGE ON MATCH", "MERGE (n:Probe {keep: 'k'}) ON MATCH SET n.x = $missing", map[string]any{"other": 1.0}},
-		{"division by zero", "MATCH (n:Probe) SET n.x = n.i / 0", nil},
+		{"missing parameter, others bound", "MATCH (n:Probe) SET n.x = $missing", map[string]any{"other": 1.0}, 0},
+		{"missing parameter, none bound", "MATCH (n:Probe) SET n.x = $missing", nil, 0},
+		{"missing parameter in MERGE ON MATCH", "MERGE (n:Probe {keep: 'k'}) ON MATCH SET n.x = $missing", map[string]any{"other": 1.0}, 0},
+		{"division by zero", "MATCH (n:Probe) SET n.x = n.i / 0", nil, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, cleanup := setupTestServer(t)
@@ -292,6 +293,9 @@ func TestCypherSet_FailedValueRefusesAndKeepsProperty(t *testing.T) {
 			server.handleQuery(rr, reqWithTenant(t, http.MethodPost, "/query", body, "default"))
 			if rr.Code == http.StatusOK {
 				t.Errorf("status 200, want a refusal: %s", rr.Body.String())
+			}
+			if tc.wantStatus != 0 && rr.Code != tc.wantStatus {
+				t.Errorf("status %d, want %d: %s", rr.Code, tc.wantStatus, rr.Body.String())
 			}
 			if v, ok := storedProperty(t, server, id, "x"); !ok {
 				t.Errorf("x removed by a refused SET, want it kept (value was %+v)", v)
@@ -318,7 +322,7 @@ func TestCypherSet_NullValuedExpressionRemoves(t *testing.T) {
 // TestCypherAggregate_ListValuesIgnoredByNumericAggregates pins MIN, MAX and
 // AVG over a property where one node holds a list. A list read back as nil
 // before lists became readable, so these aggregates never met one: MIN and
-// MAX kept a list in first place (compareValues reports 0 against it), and
+// MAX kept a list in first place (the old comparison reported 0 against it), and
 // AVG divided by the count of every value while SUM skipped the list. IN on
 // a list of lists panicked on ==; on [5] it matched the list row.
 func TestCypherAggregate_ListValuesIgnoredByNumericAggregates(t *testing.T) {
@@ -344,8 +348,11 @@ func TestCypherAggregate_ListValuesIgnoredByNumericAggregates(t *testing.T) {
 		t.Fatalf("decode: %v body=%s", err, rr.Body.String())
 	}
 	row := resp.Rows[0]
-	if row["lo"] != 1.0 || row["hi"] != 5.0 || row["mean"] != 3.0 {
-		t.Errorf("min/max/avg = %v/%v/%v, want 1/5/3: %s", row["lo"], row["hi"], row["mean"], rr.Body.String())
+	// A list is the lowest type in the total order (TCK Aggregation2 [12]), so
+	// it is the minimum, and 5 is the maximum. AVG still counts numbers only.
+	lo, _ := row["lo"].([]any)
+	if len(lo) != 2 || lo[0] != "a" || lo[1] != "b" || row["hi"] != 5.0 || row["mean"] != 3.0 {
+		t.Errorf("min/max/avg = %v/%v/%v, want [a b]/5/3: %s", row["lo"], row["hi"], row["mean"], rr.Body.String())
 	}
 
 	for _, tc := range []struct {

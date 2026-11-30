@@ -20,22 +20,10 @@ type BinaryExpression struct {
 
 func (be *BinaryExpression) Eval(context map[string]any) (bool, error) {
 	switch be.Operator {
-	case "AND":
-		left, err := be.Left.Eval(context)
-		if err != nil || !left {
-			return false, err
-		}
-		return be.Right.Eval(context)
-
-	case "OR":
-		left, err := be.Left.Eval(context)
-		if err != nil {
-			return false, err
-		}
-		if left {
-			return true, nil
-		}
-		return be.Right.Eval(context)
+	case "AND", "OR":
+		// Unknown removes the row, as false does.
+		result, err := evalTri(be, context)
+		return result == triTrue, err
 
 	case "=", ">", "<", ">=", "<=", "!=", "IS NULL", "IS NOT NULL", "IN",
 		"STARTS WITH", "ENDS WITH", "CONTAINS":
@@ -47,7 +35,16 @@ func (be *BinaryExpression) Eval(context map[string]any) (bool, error) {
 	}
 }
 
+// EvalValue gives null where the result is unknown: AND, OR, an ordering
+// comparison, =, != and IN. Every other operator is two-valued.
 func (be *BinaryExpression) EvalValue(context map[string]any) (any, error) {
+	if be.Operator == "AND" || be.Operator == "OR" || be.Operator == "=" || be.Operator == "!=" || be.Operator == "IN" || isOrderingOp(be.Operator) {
+		result, err := evalTri(be, context)
+		if err != nil {
+			return nil, err
+		}
+		return result.value(), nil
+	}
 	return be.Eval(context)
 }
 
@@ -57,14 +54,14 @@ type PropertyExpression struct {
 	Property string
 }
 
+// Eval reads the property as a predicate. It goes through evalPredicate so that
+// a filter and Eval cannot disagree about a bare boolean.
 func (pe *PropertyExpression) Eval(context map[string]any) (bool, error) {
-	// This returns the property value, not a boolean
-	// Used in comparisons
-	return false, fmt.Errorf("property expression must be used in comparison")
+	return evalPredicate(pe, context)
 }
 
 func (pe *PropertyExpression) EvalValue(context map[string]any) (any, error) {
-	return extractValue(pe, context), nil
+	return propertyValue(pe, context), nil
 }
 
 // LiteralExpression represents a literal value
@@ -73,15 +70,82 @@ type LiteralExpression struct {
 }
 
 func (le *LiteralExpression) Eval(context map[string]any) (bool, error) {
-	// Convert value to boolean
-	if b, ok := le.Value.(bool); ok {
-		return b, nil
-	}
-	return false, fmt.Errorf("cannot convert literal to boolean")
+	return evalPredicate(le, context)
 }
 
 func (le *LiteralExpression) EvalValue(context map[string]any) (any, error) {
-	return le.Value, nil
+	return literalValue(le, context)
+}
+
+// literalValue returns the value of a literal. A list literal may hold a
+// *ParameterRef (the parser keeps one for [1, $v]). The reference becomes the
+// value of the "$name" binding of the row, in a new list: the parsed query is
+// shared by every run and stays read only.
+//
+// The grammar keeps only scalars and parameters in a list (parseValue), so one
+// level is all there is. A map or a nested list is handled the same way.
+func literalValue(le *LiteralExpression, context map[string]any) (any, error) {
+	return resolveLiteralParams(le.Value, context)
+}
+
+func resolveLiteralParams(v any, context map[string]any) (any, error) {
+	switch x := v.(type) {
+	case *ParameterRef:
+		val, ok := context["$"+x.Name]
+		if !ok {
+			return nil, refusef("missing parameter: $%s", x.Name)
+		}
+		return val, nil
+	case []any:
+		if !containsParameterRef(x) {
+			return x, nil
+		}
+		out := make([]any, len(x))
+		for i, e := range x {
+			r, err := resolveLiteralParams(e, context)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = r
+		}
+		return out, nil
+	case map[string]any:
+		if !containsParameterRef(x) {
+			return x, nil
+		}
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			r, err := resolveLiteralParams(e, context)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = r
+		}
+		return out, nil
+	default:
+		return v, nil
+	}
+}
+
+// containsParameterRef reports whether v holds a *ParameterRef at any depth.
+func containsParameterRef(v any) bool {
+	switch x := v.(type) {
+	case *ParameterRef:
+		return true
+	case []any:
+		for _, e := range x {
+			if containsParameterRef(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, e := range x {
+			if containsParameterRef(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // FunctionCallExpression represents a function call (e.g., toLower(n.name))
@@ -90,13 +154,10 @@ type FunctionCallExpression struct {
 	Args []Expression
 }
 
-// Eval evaluates the function and coerces the result to bool (for WHERE usage)
+// Eval reads the function result as a predicate: null and false do not
+// select, and a non-boolean result is refused.
 func (fce *FunctionCallExpression) Eval(context map[string]any) (bool, error) {
-	result, err := fce.EvalValue(context)
-	if err != nil {
-		return false, err
-	}
-	return coerceToBool(result), nil
+	return evalPredicate(fce, context)
 }
 
 // EvalValue evaluates the function and returns the raw result
@@ -109,7 +170,11 @@ func (fce *FunctionCallExpression) EvalValue(context map[string]any) (any, error
 	// Evaluate arguments
 	args := make([]any, len(fce.Args))
 	for i, arg := range fce.Args {
-		args[i] = extractValue(arg, context)
+		v, err := evalOperand(arg, context)
+		if err != nil {
+			return nil, err
+		}
+		args[i] = v
 	}
 
 	return fn(args)
@@ -118,14 +183,14 @@ func (fce *FunctionCallExpression) EvalValue(context map[string]any) (any, error
 // ParameterExpression represents a query parameter reference ($name) in expressions
 type ParameterExpression struct {
 	Name string // "name" from $name
+
+	// inRowExpr is set by the walker, never by the parser, on a parameter
+	// inside a *RowExprRef of a pattern map.
+	inRowExpr bool
 }
 
 func (pe *ParameterExpression) Eval(context map[string]any) (bool, error) {
-	val, ok := context["$"+pe.Name]
-	if !ok {
-		return false, fmt.Errorf("missing parameter: $%s", pe.Name)
-	}
-	return coerceToBool(val), nil
+	return evalPredicate(pe, context)
 }
 
 // EvalValue returns the raw parameter value for use in comparisons
@@ -150,13 +215,9 @@ type CaseWhen struct {
 	Result    Expression
 }
 
-// Eval evaluates CASE as a boolean (for WHERE usage) by coercing the result value
+// Eval reads the CASE result as a predicate.
 func (ce *CaseExpression) Eval(context map[string]any) (bool, error) {
-	val, err := ce.EvalValue(context)
-	if err != nil {
-		return false, err
-	}
-	return coerceToBool(val), nil
+	return evalPredicate(ce, context)
 }
 
 // EvalValue returns the raw value of the first matching WHEN branch
@@ -164,47 +225,37 @@ func (ce *CaseExpression) EvalValue(context map[string]any) (any, error) {
 	if ce.Operand == nil {
 		// Searched form: CASE WHEN <bool> THEN <result> ...
 		for _, wc := range ce.WhenClauses {
-			match, err := wc.Condition.Eval(context)
+			// Unknown selects no branch, so it falls to ELSE.
+			match, err := evalPredicate(wc.Condition, context)
 			if err != nil {
 				return nil, err
 			}
 			if match {
-				return extractValue(wc.Result, context), nil
+				return evalOperand(wc.Result, context)
 			}
 		}
 	} else {
 		// Simple form: CASE <operand> WHEN <value> THEN <result> ...
-		operandVal := extractValue(ce.Operand, context)
+		operandVal, err := evalOperand(ce.Operand, context)
+		if err != nil {
+			return nil, err
+		}
 		for _, wc := range ce.WhenClauses {
-			condVal := extractValue(wc.Condition, context)
-			if compareValues(operandVal, condVal) == 0 && operandVal != nil {
-				return extractValue(wc.Result, context), nil
+			condVal, err := evalOperand(wc.Condition, context)
+			if err != nil {
+				return nil, err
+			}
+			// Only true selects a branch: a null anywhere that decides the
+			// equality leaves it unknown, and unknown does not match.
+			if equalTri(operandVal, condVal) == triTrue {
+				return evalOperand(wc.Result, context)
 			}
 		}
 	}
 
 	// No match — fall through to ELSE or nil
 	if ce.ElseResult != nil {
-		return extractValue(ce.ElseResult, context), nil
+		return evalOperand(ce.ElseResult, context)
 	}
 	return nil, nil
-}
-
-// coerceToBool converts an arbitrary value to a boolean
-func coerceToBool(val any) bool {
-	if val == nil {
-		return false
-	}
-	switch v := val.(type) {
-	case bool:
-		return v
-	case int64:
-		return v != 0
-	case float64:
-		return v != 0
-	case string:
-		return v != ""
-	default:
-		return true
-	}
 }

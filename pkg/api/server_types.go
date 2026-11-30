@@ -68,7 +68,6 @@ type Server struct {
 	tokenValidator      auth.TokenValidator         // Composite validator for JWT + OIDC
 	tenantStore         *tenant.TenantStore         // Multi-tenant store (nil if single-tenant mode)
 	startTime           time.Time
-	version             string
 	host                string // address Start binds; "" is every interface
 	port                int
 	dataDir             string         // Data directory for auth persistence
@@ -84,4 +83,9 @@ type Server struct {
 	autoEmbedPool *intelligence.Pool
 
 	httpServer atomic.Pointer[http.Server] // set in Start(); read by Shutdown()
+
+	// shutdownMu orders Shutdown against Start's store of httpServer, so a
+	// Shutdown that lands first is not lost (see Start).
+	shutdownMu        sync.Mutex
+	shutdownRequested bool
 }

@@ -1,10 +1,5 @@
 package query
 
-import (
-	"fmt"
-	"strconv"
-)
-
 // Parser builds an AST from tokens
 type Parser struct {
 	tokens []Token
@@ -39,11 +34,31 @@ func (p *Parser) Parse() (*Query, error) {
 	for !p.isAtEnd() {
 		token := p.peek()
 
+		// RETURN ends a query part. The plan runs RETURN last, so a clause
+		// written after it would run before it. ORDER BY belongs to RETURN
+		// and parseReturn has taken it; SKIP, LIMIT and UNION still follow.
+		if query.Return != nil {
+			if name := clauseAfterReturn(token.Type); name != "" {
+				return nil, syntaxErrorAt(token, "%s after RETURN is not supported: RETURN ends a query part; put the %s before RETURN", name, name)
+			}
+		}
+
 		switch token.Type {
 		case TokenOptional:
+			if query.Call != nil {
+				return nil, matchAfterCallError("OPTIONAL MATCH", token)
+			}
+			if query.Unwind != nil {
+				return nil, clauseAfterUnwindError("OPTIONAL MATCH", token)
+			}
+			// The plan runs every OPTIONAL MATCH before any write, as it does
+			// MATCH, so CREATE (n:L) OPTIONAL MATCH (m:L) would miss the new node.
+			if w := writeClauseSeen(query); w != "" {
+				return nil, syntaxErrorAt(token, "OPTIONAL MATCH after %s is not supported: graphdb runs every OPTIONAL MATCH before any write; put the OPTIONAL MATCH first or split the query with WITH", w)
+			}
 			p.advance() // consume OPTIONAL
 			if p.peek().Type != TokenMatch {
-				return nil, fmt.Errorf("expected MATCH after OPTIONAL at line %d", token.Line)
+				return nil, syntaxErrorAt(p.peek(), "expected MATCH after OPTIONAL")
 			}
 			matchClause, err := p.parseMatch()
 			if err != nil {
@@ -64,10 +79,16 @@ func (p *Parser) Parse() (*Query, error) {
 			// The plan runs every MATCH before any write, so a MATCH written
 			// after one would silently run before it.
 			if w := writeClauseSeen(query); w != "" {
-				return nil, fmt.Errorf("MATCH after %s is not supported at line %d: graphdb runs every MATCH before any write; put the MATCH first or split the query with WITH", w, token.Line)
+				return nil, syntaxErrorAt(token, "MATCH after %s is not supported: graphdb runs every MATCH before any write; put the MATCH first or split the query with WITH", w)
+			}
+			if query.Call != nil {
+				return nil, matchAfterCallError("MATCH", token)
+			}
+			if query.Unwind != nil {
+				return nil, clauseAfterUnwindError("MATCH", token)
 			}
 			if len(query.OptionalMatches) > 0 {
-				return nil, fmt.Errorf("MATCH after OPTIONAL MATCH is not supported at line %d: graphdb runs every MATCH before OPTIONAL MATCH; put the MATCH first or split the query with WITH", token.Line)
+				return nil, syntaxErrorAt(token, "MATCH after OPTIONAL MATCH is not supported: graphdb runs every MATCH before OPTIONAL MATCH; put the MATCH first or split the query with WITH")
 			}
 			matchClause, err := p.parseMatch()
 			if err != nil {
@@ -83,7 +104,12 @@ func (p *Parser) Parse() (*Query, error) {
 
 		case TokenCall:
 			if query.Call != nil {
-				return nil, repeatedClauseError("CALL", token.Line)
+				return nil, repeatedClauseError("CALL", token)
+			}
+			// The plan runs CALL before every write and UNWIND, so a CALL
+			// written after one would silently run before it.
+			if w := clauseBeforeCall(query); w != "" {
+				return nil, syntaxErrorAt(token, "CALL after %s is not supported: graphdb runs CALL before %s; put the CALL before %s or split the query with WITH", w, w, w)
 			}
 			callClause, err := p.parseCall()
 			if err != nil {
@@ -93,7 +119,7 @@ func (p *Parser) Parse() (*Query, error) {
 
 		case TokenWhere:
 			if last != "MATCH" {
-				return nil, fmt.Errorf("WHERE after %s is not supported at line %d: graphdb filters right after MATCH; filter with WITH ... WHERE instead", clauseName(last), token.Line)
+				return nil, syntaxErrorAt(token, "WHERE after %s is not supported: graphdb filters right after MATCH; filter with WITH ... WHERE instead", clauseName(last))
 			}
 			whereClause, err := p.parseWhere()
 			if err != nil {
@@ -105,7 +131,7 @@ func (p *Parser) Parse() (*Query, error) {
 
 		case TokenReturn:
 			if query.Return != nil {
-				return nil, repeatedClauseError("RETURN", token.Line)
+				return nil, repeatedClauseError("RETURN", token)
 			}
 			returnClause, err := p.parseReturn()
 			if err != nil {
@@ -115,7 +141,10 @@ func (p *Parser) Parse() (*Query, error) {
 
 		case TokenCreate:
 			if query.Create != nil {
-				return nil, fmt.Errorf("repeated CREATE is not supported at line %d: put the patterns in one CREATE, separated by commas", token.Line)
+				return nil, syntaxErrorAt(token, "repeated CREATE is not supported: put the patterns in one CREATE, separated by commas")
+			}
+			if w := writeRunLater(query, "CREATE"); w != "" {
+				return nil, writeOrderError("CREATE", w, token)
 			}
 			createClause, err := p.parseCreate()
 			if err != nil {
@@ -130,7 +159,7 @@ func (p *Parser) Parse() (*Query, error) {
 			}
 			if query.Delete != nil {
 				if query.Delete.Detach != deleteClause.Detach {
-					return nil, fmt.Errorf("DELETE and DETACH DELETE in one query are not supported at line %d: use one form for every variable", token.Line)
+					return nil, syntaxErrorAt(token, "DELETE and DETACH DELETE in one query are not supported: use one form for every variable")
 				}
 				query.Delete.Variables = append(query.Delete.Variables, deleteClause.Variables...)
 			} else {
@@ -154,8 +183,13 @@ func (p *Parser) Parse() (*Query, error) {
 
 		case TokenMerge:
 			// The plan runs every MERGE before CREATE, SET, REMOVE and DELETE.
-			if w := writeClauseSeen(query); w != "" && w != "MERGE" {
-				return nil, fmt.Errorf("MERGE after %s is not supported at line %d: graphdb runs every MERGE before %s; put the MERGE first or split the query with WITH", w, token.Line, w)
+			// writeClauseSeen would name an earlier MERGE first and hide a SET
+			// between two MERGEs.
+			if w := writeRunAfterMerge(query); w != "" {
+				return nil, syntaxErrorAt(token, "MERGE after %s is not supported: graphdb runs every MERGE before %s; put the MERGE first or split the query with WITH", w, w)
+			}
+			if query.Unwind != nil {
+				return nil, clauseAfterUnwindError("MERGE", token)
 			}
 			mergeClause, err := p.parseMerge()
 			if err != nil {
@@ -165,7 +199,10 @@ func (p *Parser) Parse() (*Query, error) {
 
 		case TokenUnwind:
 			if query.Unwind != nil {
-				return nil, fmt.Errorf("repeated UNWIND is not supported at line %d: split the query with WITH", token.Line)
+				return nil, syntaxErrorAt(token, "repeated UNWIND is not supported: split the query with WITH")
+			}
+			if w := writeRunAfterMerge(query); w != "" {
+				return nil, syntaxErrorAt(token, "UNWIND after %s is not supported: graphdb runs UNWIND before %s, so the %s would run once per element; split the query with WITH, as in %s ... WITH n UNWIND ...", w, w, w, w)
 			}
 			unwindClause, err := p.parseUnwind()
 			if err != nil {
@@ -174,6 +211,9 @@ func (p *Parser) Parse() (*Query, error) {
 			query.Unwind = unwindClause
 
 		case TokenSet:
+			if w := writeRunLater(query, "SET"); w != "" {
+				return nil, writeOrderError("SET", w, token)
+			}
 			setClause, err := p.parseSet()
 			if err != nil {
 				return nil, err
@@ -187,6 +227,9 @@ func (p *Parser) Parse() (*Query, error) {
 			}
 
 		case TokenRemove:
+			if w := writeRunLater(query, "REMOVE"); w != "" {
+				return nil, writeOrderError("REMOVE", w, token)
+			}
 			removeClause, err := p.parseRemove()
 			if err != nil {
 				return nil, err
@@ -197,28 +240,26 @@ func (p *Parser) Parse() (*Query, error) {
 				query.Remove = removeClause
 			}
 
-		case TokenLimit:
-			p.advance() // consume LIMIT
-			limitToken, err := p.expect(TokenNumber)
+		case TokenLimit, TokenSkip:
+			// Only RETURN reads Query.Skip and Query.Limit. A SKIP or LIMIT
+			// before RETURN, or in a part with no RETURN, therefore limited
+			// nothing: MATCH (p) LIMIT 1 DETACH DELETE p deleted every node.
+			// parseWith reads the SKIP and LIMIT that belong to a WITH.
+			if query.Return == nil {
+				return nil, syntaxErrorAt(token, "%s before RETURN is not supported: %s belongs to RETURN or to the WITH before it", token.Value, token.Value)
+			}
+			name := "LIMIT"
+			if token.Type == TokenSkip {
+				name = "SKIP"
+			}
+			n, err := p.parseSkipLimitValue(name)
 			if err != nil {
 				return nil, err
 			}
-			if limit, err := strconv.Atoi(limitToken.Value); err == nil {
-				query.Limit = limit
+			if token.Type == TokenSkip {
+				query.Skip = n
 			} else {
-				return nil, fmt.Errorf("invalid LIMIT value: %s", limitToken.Value)
-			}
-
-		case TokenSkip:
-			p.advance() // consume SKIP
-			skipToken, err := p.expect(TokenNumber)
-			if err != nil {
-				return nil, err
-			}
-			if skip, err := strconv.Atoi(skipToken.Value); err == nil {
-				query.Skip = skip
-			} else {
-				return nil, fmt.Errorf("invalid SKIP value: %s", skipToken.Value)
+				query.Limit = n
 			}
 
 		case TokenUnion:
@@ -243,7 +284,7 @@ func (p *Parser) Parse() (*Query, error) {
 			return query, nil
 
 		default:
-			return nil, fmt.Errorf("unexpected token: %s at line %d", token.Type, token.Line)
+			return nil, syntaxErrorAt(token, "unexpected token: %s", describeToken(token))
 		}
 		last = clauseTokenName(token.Type)
 	}
@@ -253,9 +294,21 @@ func (p *Parser) Parse() (*Query, error) {
 
 // Helper functions
 
+// eofToken is the token peek returns past the last token. It keeps the
+// position of the final token, so that an error at the end of the query
+// still has a line and a column.
+func (p *Parser) eofToken() Token {
+	eof := Token{Type: TokenEOF}
+	if len(p.tokens) > 0 {
+		last := p.tokens[len(p.tokens)-1]
+		eof.Pos, eof.Line, eof.Column = last.Pos, last.Line, last.Column
+	}
+	return eof
+}
+
 func (p *Parser) peek() Token {
 	if p.pos >= len(p.tokens) {
-		return Token{Type: TokenEOF}
+		return p.eofToken()
 	}
 	return p.tokens[p.pos]
 }
@@ -263,7 +316,7 @@ func (p *Parser) peek() Token {
 func (p *Parser) peekAhead(n int) Token {
 	pos := p.pos + n
 	if pos >= len(p.tokens) {
-		return Token{Type: TokenEOF}
+		return p.eofToken()
 	}
 	return p.tokens[pos]
 }
@@ -279,7 +332,7 @@ func (p *Parser) advance() Token {
 func (p *Parser) expect(tokenType TokenType) (Token, error) {
 	token := p.peek()
 	if token.Type != tokenType {
-		return Token{}, fmt.Errorf("expected %s, got %s at line %d", tokenType, token.Type, token.Line)
+		return Token{}, syntaxErrorAt(token, "expected %s, got %s", tokenType, describeToken(token))
 	}
 	return p.advance(), nil
 }
@@ -305,10 +358,87 @@ func writeClauseSeen(q *Query) string {
 	return ""
 }
 
+// writePlanOrder is the order in which the plan runs CREATE, SET, REMOVE and
+// DELETE (DETACH DELETE included) in one segment, whatever the text order.
+var writePlanOrder = []string{"CREATE", "SET", "REMOVE", "DELETE"}
+
+// writeRunLater names a write clause that the query already has and that the
+// plan runs after clause, or returns "". A clause written after it would run
+// before it: REMOVE a.id SET a.id = 5 leaves id null, because SET runs first.
+func writeRunLater(q *Query, clause string) string {
+	present := map[string]bool{
+		"CREATE": q.Create != nil,
+		"SET":    q.Set != nil,
+		"REMOVE": q.Remove != nil,
+		"DELETE": q.Delete != nil,
+	}
+	seen := false
+	for _, w := range writePlanOrder {
+		if w == clause {
+			seen = true
+			continue
+		}
+		if seen && present[w] {
+			return w
+		}
+	}
+	return ""
+}
+
+// writeOrderError refuses a write clause that the plan runs before an earlier
+// one in the text. Run anyway, it gives a wrong result with no error.
+func writeOrderError(clause, earlier string, token Token) error {
+	return syntaxErrorAt(token, "%s after %s is not supported: graphdb runs every %s before %s; put the %s first or split the query with WITH", clause, earlier, clause, earlier, clause)
+}
+
+// writeRunAfterMerge names a write clause that the plan runs after MERGE and
+// UNWIND in one segment. Written before a MERGE or an UNWIND, such a clause
+// would run after it: once per unwound row, not at all for an empty list, or
+// after a MERGE that should have seen it. writeClauseSeen does not serve here,
+// because it names MERGE first and so hides a SET after a MERGE.
+func writeRunAfterMerge(q *Query) string {
+	switch {
+	case q.Create != nil:
+		return "CREATE"
+	case q.Set != nil:
+		return "SET"
+	case q.Remove != nil:
+		return "REMOVE"
+	case q.Delete != nil:
+		return "DELETE"
+	}
+	return ""
+}
+
+// clauseAfterUnwindError refuses a clause that the plan runs before UNWIND in
+// one segment. Run anyway, it gives a wrong result with no error: UNWIND []
+// then MERGE creates a node, and UNWIND then MATCH ... WHERE a.id = x filters
+// before x has a value. After WITH the clause runs once per unwound row.
+func clauseAfterUnwindError(clause string, token Token) error {
+	return syntaxErrorAt(token, "%s after UNWIND is not supported: graphdb runs %s before UNWIND; split the query with WITH, as in UNWIND $xs AS x WITH x %s ...", clause, clause, clause)
+}
+
+// clauseBeforeCall names a clause the plan runs after CALL that the query
+// already has, or returns "".
+func clauseBeforeCall(q *Query) string {
+	if w := writeClauseSeen(q); w != "" {
+		return w
+	}
+	if q.Unwind != nil {
+		return "UNWIND"
+	}
+	return ""
+}
+
+// matchAfterCallError refuses a MATCH the plan would run before the CALL.
+func matchAfterCallError(clause string, token Token) error {
+	return syntaxErrorAt(token, "%s after CALL is not supported: graphdb runs every MATCH before CALL; put the MATCH before CALL or split the query with WITH", clause)
+}
+
 // repeatedClauseError refuses a second clause of a kind the query can hold
 // once. Keeping only one of them would drop the other without a word.
-func repeatedClauseError(clause string, line int) error {
-	return fmt.Errorf("repeated %s is not supported at line %d", clause, line)
+func repeatedClauseError(clause string, token Token) error {
+	return syntaxErrorAt(token, "repeated %s is not supported", clause)
 }
 
 // clauseTokenName names the clause a top-level token starts, for the parser's
@@ -343,6 +473,19 @@ func clauseTokenName(t TokenType) string {
 		return "SKIP"
 	}
 	return ""
+}
+
+// clauseAfterReturn names the clause a token starts when RETURN has already
+// ended the query part, or returns "" for a token that may follow RETURN.
+// A second RETURN is not named here: repeatedClauseError refuses it.
+func clauseAfterReturn(t TokenType) string {
+	switch t {
+	case TokenWith:
+		return "WITH"
+	case TokenReturn, TokenLimit, TokenSkip:
+		return ""
+	}
+	return clauseTokenName(t)
 }
 
 func clauseName(last string) string {

@@ -35,11 +35,17 @@ type Procedure func(ctx context.Context, graph storage.Storage, tenantID string,
 // name. Last-writer-wins on collisions; not concurrent-safe by design
 // (registration is init-time, not runtime).
 var procedureRegistry = map[string]Procedure{
-	"algo.shortestPath":   shortestPathProcedure,
-	"algo.kHop":           kHopProcedure,
-	"algo.nodeSimilarity": nodeSimilarityProcedure,
-	"algo.linkPrediction": linkPredictionProcedure,
-	"algo.pageRank":       pageRankProcedure,
+	"algo.shortestPath":          shortestPathProcedure,
+	"algo.kHop":                  kHopProcedure,
+	"algo.nodeSimilarity":        nodeSimilarityProcedure,
+	"algo.linkPrediction":        linkPredictionProcedure,
+	"algo.pageRank":              pageRankProcedure,
+	"algo.eMeans":                eMeansProcedure,
+	"algo.detectCycles":          detectCyclesProcedure,
+	"algo.scc":                   sccProcedure,
+	"algo.labelPropagation":      labelPropagationProcedure,
+	"algo.connectedComponents":   connectedComponentsProcedure,
+	"algo.betweennessCentrality": betweennessCentralityProcedure,
 }
 
 // RegisterProcedure adds a procedure to the registry. Exported so external
@@ -54,7 +60,7 @@ func RegisterProcedure(name string, proc Procedure) {
 //
 // Returns a single result row: [{"path": []uint64}]. If no path exists
 // the inner path slice is nil (algorithm returns (nil, nil) for "no path").
-func shortestPathProcedure(_ context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+func shortestPathProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
 	if len(args) < 2 {
 		return nil, fmt.Errorf("algo.shortestPath requires 2 arguments (start, end node IDs); got %d", len(args))
 	}
@@ -68,7 +74,7 @@ func shortestPathProcedure(_ context.Context, graph storage.Storage, tenantID st
 		return nil, fmt.Errorf("algo.shortestPath: end argument must be a numeric node ID; got %T", args[1])
 	}
 
-	path, err := algorithms.ShortestPathForTenant(graph, startID, endID, tenantID)
+	path, err := algorithms.ShortestPathForTenantContext(ctx, graph, startID, endID, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("algo.shortestPath: %w", err)
 	}
@@ -84,7 +90,7 @@ func shortestPathProcedure(_ context.Context, graph storage.Storage, tenantID st
 // map[uint64]int, "totalReachable": int}]. Direction defaults to "out";
 // accepts "out" | "in" | "both". edgeTypes is an optional list of edge
 // type names; nil means "all types."
-func kHopProcedure(_ context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+func kHopProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
 	if len(args) < 2 {
 		return nil, fmt.Errorf("algo.kHop requires at least 2 arguments (sourceID, maxHops); got %d", len(args))
 	}
@@ -127,7 +133,7 @@ func kHopProcedure(_ context.Context, graph storage.Storage, tenantID string, ar
 		opts.EdgeTypes = types
 	}
 
-	result, err := algorithms.KHopNeighboursForTenant(graph, sourceID, opts, tenantID)
+	result, err := algorithms.KHopNeighboursForTenantContext(ctx, graph, sourceID, opts, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("algo.kHop: %w", err)
 	}
@@ -147,7 +153,7 @@ func kHopProcedure(_ context.Context, graph storage.Storage, tenantID string, ar
 // accepts "jaccard" | "overlap" | "cosine". Direction is fixed to "out"
 // — call sites that need other directions should be added when there's
 // a concrete need (the Phase A handoff scope is just the metric).
-func nodeSimilarityProcedure(_ context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+func nodeSimilarityProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
 	if len(args) < 2 {
 		return nil, fmt.Errorf("algo.nodeSimilarity requires at least 2 arguments (nodeA, nodeB); got %d", len(args))
 	}
@@ -178,7 +184,7 @@ func nodeSimilarityProcedure(_ context.Context, graph storage.Storage, tenantID 
 		}
 	}
 
-	score, err := algorithms.NodeSimilarityPairForTenant(graph, nodeA, nodeB, opts, tenantID)
+	score, err := algorithms.NodeSimilarityPairForTenantContext(ctx, graph, nodeA, nodeB, opts, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("algo.nodeSimilarity: %w", err)
 	}
@@ -193,7 +199,7 @@ func nodeSimilarityProcedure(_ context.Context, graph storage.Storage, tenantID 
 // "commonNeighbours"; accepts "commonNeighbours" | "adamicAdar" |
 // "preferentialAttachment". Note that scores across methods are not
 // comparable (counts vs weighted sums vs degree products).
-func linkPredictionProcedure(_ context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+func linkPredictionProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
 	if len(args) < 2 {
 		return nil, fmt.Errorf("algo.linkPrediction requires at least 2 arguments (fromID, toID); got %d", len(args))
 	}
@@ -224,7 +230,7 @@ func linkPredictionProcedure(_ context.Context, graph storage.Storage, tenantID 
 		}
 	}
 
-	score, err := algorithms.PredictLinkScoreForTenant(graph, fromID, toID, opts, tenantID)
+	score, err := algorithms.PredictLinkScoreForTenantContext(ctx, graph, fromID, toID, opts, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("algo.linkPrediction: %w", err)
 	}
@@ -242,13 +248,19 @@ func linkPredictionProcedure(_ context.Context, graph storage.Storage, tenantID 
 // callers should consider per-tenant rate limiting before exposing this
 // at unbounded HTTP surfaces. The handoff doc (Phase A) flags this as a
 // follow-up concern, not in-scope for procedure wiring.
-func pageRankProcedure(_ context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+func pageRankProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
 	opts := algorithms.DefaultPageRankOptions()
 
 	if len(args) >= 1 {
 		damping, ok := coerceToFloat64(args[0])
 		if !ok {
 			return nil, fmt.Errorf("algo.pageRank: damping must be a number; got %T", args[0])
+		}
+		// Outside 0..1 the iteration diverges to -Inf, which the JSON encoder
+		// then refuses after the status line is already sent. NaN fails both
+		// comparisons below, so it is written as the negated in-range test.
+		if !(damping >= 0 && damping <= 1) {
+			return nil, fmt.Errorf("algo.pageRank: damping must be between 0 and 1; got %v", damping)
 		}
 		opts.DampingFactor = damping
 	}
@@ -257,14 +269,198 @@ func pageRankProcedure(_ context.Context, graph storage.Storage, tenantID string
 		if !ok {
 			return nil, fmt.Errorf("algo.pageRank: maxIterations must be an integer; got %T", args[1])
 		}
+		if maxIter < 1 {
+			return nil, fmt.Errorf("algo.pageRank: maxIterations must be at least 1; got %d", maxIter)
+		}
 		opts.MaxIterations = maxIter
 	}
 
-	result, err := algorithms.PageRankForTenant(graph, opts, tenantID)
+	result, err := algorithms.PageRankForTenantContext(ctx, graph, opts, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("algo.pageRank: %w", err)
 	}
 	return []map[string]any{{"scores": result.Scores}}, nil
+}
+
+// eMeansProcedure exposes algorithms.EMeansForTenant as the
+// CALL algo.eMeans(k [, property [, nepochs [, spherical [, label]]]])
+// YIELD clusters, nodeCluster, medoids, imbalanceFactor, objective, splits procedure.
+func eMeansProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+	if len(args) < 1 {
+		return nil, fmt.Errorf("algo.eMeans requires at least 1 argument (k); got %d", len(args))
+	}
+	k, ok := coerceToInt(args[0])
+	if !ok || k < 1 {
+		return nil, fmt.Errorf("algo.eMeans: k must be a positive integer; got %v (%T)", args[0], args[0])
+	}
+
+	opts := algorithms.DefaultEMeansOptions(k)
+	if len(args) >= 2 && args[1] != nil {
+		propStr, ok := args[1].(string)
+		if !ok {
+			return nil, fmt.Errorf("algo.eMeans: property must be a string; got %T", args[1])
+		}
+		opts.Property = propStr
+	}
+	if len(args) >= 3 && args[2] != nil {
+		nepochs, ok := coerceToFloat64(args[2])
+		if !ok || nepochs <= 0 {
+			return nil, fmt.Errorf("algo.eMeans: nepochs must be a positive number; got %v (%T)", args[2], args[2])
+		}
+		opts.NEpochs = nepochs
+	}
+	if len(args) >= 4 && args[3] != nil {
+		sph, ok := args[3].(bool)
+		if !ok {
+			return nil, fmt.Errorf("algo.eMeans: spherical must be a boolean; got %T", args[3])
+		}
+		opts.Spherical = sph
+	}
+	if len(args) >= 5 && args[4] != nil {
+		lbl, ok := args[4].(string)
+		if !ok {
+			return nil, fmt.Errorf("algo.eMeans: label must be a string; got %T", args[4])
+		}
+		opts.Label = lbl
+	}
+
+	res, err := algorithms.EMeansForTenant(ctx, graph, opts, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("algo.eMeans: %w", err)
+	}
+
+	clusterMaps := make([]map[string]any, 0, len(res.Communities))
+	for _, c := range res.Communities {
+		clusterMaps = append(clusterMaps, map[string]any{
+			"id":     c.ID,
+			"nodes":  c.Nodes,
+			"size":   c.Size,
+			"medoid": res.Medoids[c.ID],
+		})
+	}
+
+	return []map[string]any{{
+		"clusters":        clusterMaps,
+		"nodeCluster":     res.NodeCommunity,
+		"medoids":         res.Medoids,
+		"imbalanceFactor": res.ImbalanceFactor,
+		"objective":       res.Objective,
+		"splits":          res.Splits,
+	}}, nil
+}
+
+// detectCyclesProcedure exposes algorithms.DetectCyclesForTenant as the
+// CALL algo.detectCycles() YIELD cycles, count procedure.
+func detectCyclesProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+	if len(args) > 0 {
+		return nil, fmt.Errorf("algo.detectCycles takes 0 arguments; got %d", len(args))
+	}
+	cycles, err := algorithms.DetectCyclesForTenantContext(ctx, graph, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("algo.detectCycles: %w", err)
+	}
+	raw := make([][]uint64, len(cycles))
+	for i, c := range cycles {
+		raw[i] = []uint64(c)
+	}
+	return []map[string]any{{
+		"cycles": raw,
+		"count":  len(raw),
+	}}, nil
+}
+
+// sccProcedure exposes algorithms.StronglyConnectedComponentsForTenant as the
+// CALL algo.scc() YIELD communities, nodeCommunity, singletonCount procedure.
+func sccProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+	if len(args) > 0 {
+		return nil, fmt.Errorf("algo.scc takes 0 arguments; got %d", len(args))
+	}
+	res, err := algorithms.StronglyConnectedComponentsForTenant(ctx, graph, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("algo.scc: %w", err)
+	}
+	commMaps := make([]map[string]any, 0, len(res.Communities))
+	for _, c := range res.Communities {
+		commMaps = append(commMaps, map[string]any{
+			"id":    c.ID,
+			"nodes": c.Nodes,
+			"size":  c.Size,
+		})
+	}
+	return []map[string]any{{
+		"communities":    commMaps,
+		"nodeCommunity":  res.NodeCommunity,
+		"singletonCount": res.SingletonCount,
+	}}, nil
+}
+
+// labelPropagationProcedure exposes algorithms.LabelPropagationForTenant as the
+// CALL algo.labelPropagation([maxIterations]) YIELD communities, nodeCommunity procedure.
+func labelPropagationProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+	if len(args) > 1 {
+		return nil, fmt.Errorf("algo.labelPropagation takes at most 1 argument (maxIterations); got %d", len(args))
+	}
+	maxIter := 10
+	if len(args) == 1 && args[0] != nil {
+		m, ok := coerceToInt(args[0])
+		if !ok || m < 1 {
+			return nil, fmt.Errorf("algo.labelPropagation: maxIterations must be a positive integer; got %v (%T)", args[0], args[0])
+		}
+		maxIter = m
+	}
+	res, err := algorithms.LabelPropagationForTenant(ctx, graph, tenantID, maxIter)
+	if err != nil {
+		return nil, fmt.Errorf("algo.labelPropagation: %w", err)
+	}
+	commMaps := make([]map[string]any, 0, len(res.Communities))
+	for _, c := range res.Communities {
+		commMaps = append(commMaps, map[string]any{
+			"id":    c.ID,
+			"nodes": c.Nodes,
+			"size":  c.Size,
+		})
+	}
+	return []map[string]any{{
+		"communities":   commMaps,
+		"nodeCommunity": res.NodeCommunity,
+	}}, nil
+}
+
+// connectedComponentsProcedure exposes algorithms.ConnectedComponentsForTenant as the
+// CALL algo.connectedComponents() YIELD communities, nodeCommunity procedure.
+func connectedComponentsProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+	if len(args) > 0 {
+		return nil, fmt.Errorf("algo.connectedComponents takes 0 arguments; got %d", len(args))
+	}
+	res, err := algorithms.ConnectedComponentsForTenant(ctx, graph, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("algo.connectedComponents: %w", err)
+	}
+	commMaps := make([]map[string]any, 0, len(res.Communities))
+	for _, c := range res.Communities {
+		commMaps = append(commMaps, map[string]any{
+			"id":    c.ID,
+			"nodes": c.Nodes,
+			"size":  c.Size,
+		})
+	}
+	return []map[string]any{{
+		"communities":   commMaps,
+		"nodeCommunity": res.NodeCommunity,
+	}}, nil
+}
+
+// betweennessCentralityProcedure exposes algorithms.BetweennessCentralityForTenant as the
+// CALL algo.betweennessCentrality() YIELD scores procedure.
+func betweennessCentralityProcedure(ctx context.Context, graph storage.Storage, tenantID string, args []any) ([]map[string]any, error) {
+	if len(args) > 0 {
+		return nil, fmt.Errorf("algo.betweennessCentrality takes 0 arguments; got %d", len(args))
+	}
+	scores, err := algorithms.BetweennessCentralityForTenant(ctx, graph, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("algo.betweennessCentrality: %w", err)
+	}
+	return []map[string]any{{"scores": scores}}, nil
 }
 
 // coerceToUint64 accepts the numeric types Cypher's parser can produce for

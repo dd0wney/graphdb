@@ -50,40 +50,50 @@ func (e *Executor) deduplicateRows(rows []map[string]any) []map[string]any {
 	return result
 }
 
-// orderByColumnName resolves the column name for an ORDER BY item.
-// It checks the row's existing keys for alias matches and falls back
-// to the formatted property expression.
-func orderByColumnName(item *OrderByItem, row map[string]any) string {
-	if item.Expression != nil {
-		// When property is empty, it's a bare variable name (possibly an alias)
-		if item.Expression.Property == "" {
-			if _, ok := row[item.Expression.Variable]; ok {
-				return item.Expression.Variable
-			}
-		}
-		// Try formatted name: "var.prop"
-		name := fmt.Sprintf("%s.%s", item.Expression.Variable, item.Expression.Property)
-		if _, ok := row[name]; ok {
-			return name
-		}
-		return name
-	}
-	return "<expr>"
+// orderBySortKey is the row key that holds the value of the ORDER BY
+// expression at index i. The leading NUL byte keeps it from colliding with any
+// column name that a query can write.
+func orderBySortKey(i int) string {
+	return fmt.Sprintf("\x00order-by-%d", i)
 }
 
-// sortRows sorts result rows according to ORDER BY criteria
+// orderByKeys resolves the row key of each ORDER BY item, one time for the
+// query. A bare variable and an alias both resolve to the variable name, a
+// property to "var.prop", an expression to its sort key. Callers must hoist
+// this out of any per-row or per-comparison loop, because each key is a new
+// string. Every caller must have put a value under each key or refused the
+// query first.
+func orderByKeys(orderBy []*OrderByItem) []string {
+	keys := make([]string, len(orderBy))
+	for i, item := range orderBy {
+		switch {
+		case item.ValueExpr != nil:
+			keys[i] = orderBySortKey(i)
+		case item.Expression != nil:
+			keys[i] = exprColumnName(item.Expression)
+		default:
+			keys[i] = invalidColumnName
+		}
+	}
+	return keys
+}
+
+// sortRows sorts result rows according to ORDER BY criteria. compareTotal gives
+// every pair an order, with null last for ASC and first for DESC, so the result
+// does not depend on the order of the input rows.
 func (e *Executor) sortRows(rows []map[string]any, orderBy []*OrderByItem) {
 	if len(orderBy) == 0 || len(rows) == 0 {
 		return
 	}
 
+	keys := orderByKeys(orderBy)
 	sort.SliceStable(rows, func(i, j int) bool {
-		for _, item := range orderBy {
-			colName := orderByColumnName(item, rows[i])
+		for k, item := range orderBy {
+			colName := keys[k]
 			valI := rows[i][colName]
 			valJ := rows[j][colName]
 
-			cmp := compareValues(valI, valJ)
+			cmp := compareTotal(valI, valJ)
 			if cmp == 0 {
 				continue // tie — check next column
 			}

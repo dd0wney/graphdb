@@ -239,6 +239,12 @@
       "title": "query: MATCH (a:P)-[:R]->(b:Q) WHERE a.pid = 1 RETURN b.name returns x with no index and null once a property index exists on pid. The optimizer swaps the whole MatchStep for an IndexLookupStep (pkg/query/optimizer.go:97) without checking for relationships, so the expansion is lost. Creating an index changes query results. Probed at 5988924 (scratchpad zz_gap_probe_test.go.keep). Acceptance: same rows with and without the index, seen red first"
     },
     {
+      "id": "v1.4-cypher-indexed-write-ignores-where",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: with a property index, MATCH (p) WHERE p.indexed = 1 AND p.other > 5 DELETE p deletes the node when the second condition is false, because applyFilterPushdown puts the FilterStep after the write step when the MatchStep became an IndexLookupStep"
+    },
+    {
       "id": "v1.4-cypher-delete-edge-noop",
       "track": "v1.4",
       "status": "pending",
@@ -539,6 +545,498 @@
       "title": "test: TestEncryptedStore_WritesNoPlaintext/json-batching-compression/crash (pkg/storage/encryption_no_plaintext_test.go, #709) fails in about 2.5 percent of runs, 5 of 200 on main at 1ddd131. Each failure is the plaintext control at :213: the edgePropertyKey or edgePropertyValue marker is not on disk at the crash point, so the test cannot prove its search works. Find why the batched compressed WAL sometimes has no edge record at the crash point, then make the control deterministic. Acceptance: 1000 runs with -count=1000 pass, and the control can still fail when the marker is absent. Read at 1ddd131"
     },
     {
+      "id": "v1.4-cypher-with-alias-column-name",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: MATCH (p:Person {id: 0}) WITH p.age AS age RETURN age names the result column age. with a trailing dot. Found by the Relate spike on 9eef8e1; row in pkg/queryutil/cypher_known_gaps_test.go"
+    },
+    {
+      "id": "v1.4-cypher-call-unknown-procedure-succeeds",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: CALL algo.nope() through the server executor path answers affected=1 with no error. An unknown procedure must be refused by name. Row in pkg/queryutil/cypher_known_gaps_test.go"
+    },
+    {
+      "id": "v1.4-cypher-call-bare-does-not-run",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: CALL algo.pageRank() with no YIELD answers affected=1 and no scores column, so the procedure result never reaches the caller. Row in pkg/queryutil/cypher_known_gaps_test.go"
+    },
+    {
+      "id": "v1.4-cypher-call-yield-returns-null",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: CALL algo.pageRank() YIELD scores RETURN scores returns a column named scores. with a null value, and YIELD of a column the procedure does not have (nodeId) is null instead of an error. Row in pkg/queryutil/cypher_known_gaps_test.go"
+    },
+    {
+      "id": "v1.4-cypher-return-undefined-variable",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: MATCH (p:Person) RETURN q.name returns null for a variable the query never bound. Refuse it and name the variable; the WITH half is v1.4-cypher-with-undefined-variable"
+    },
+    {
+      "id": "v1.4-cypher-unknown-function-null",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: RETURN nosuchfn(1) AS x returns null with no error. An unknown function must be refused by name"
+    },
+    {
+      "id": "v1.4-cypher-range-returns-null",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: RETURN range(1,3) AS r returns null; range() should build the list, step argument included"
+    },
+    {
+      "id": "v1.4-cypher-arithmetic-error-null",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: RETURN 1 / 0 and a string plus an integer both return null with no error. Decided 2026-11-12: refuse both, after scripts/consumer-drive.sh shows no consumer relies on the null. Needs a spec of the rule per operator"
+    },
+    {
+      "id": "v1.4-cypher-count-star",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: count(*) is a parser error (unexpected token in expression); it should equal count of the matched rows"
+    },
+    {
+      "id": "v1.4-cypher-count-distinct",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: count(DISTINCT x) is a parser error (unexpected token in expression)"
+    },
+    {
+      "id": "v1.4-cypher-unwind-literal",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: UNWIND [1,2,3] AS x is refused (UNWIND expression must be a property reference); accept a list literal and a list parameter"
+    },
+    {
+      "id": "v1.4-cypher-negative-literal-in-map",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: a negative number in a pattern property map, MATCH (p:Person {id: -1}), is a parser error (expected value); the same literal in WHERE parses"
+    },
+    {
+      "id": "v1.4-cypher-named-path-shortest-path",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: a named path (MATCH p = ...), length(p) and shortestPath((a)-[:R*]-(b)) are parser errors. Needs a design before code"
+    },
+    {
+      "id": "v1.4-cypher-subqueries-and-comprehension",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: CALL { } subqueries, EXISTS { } subqueries and list comprehensions are parser or lexer errors. One design, one PR per form"
+    },
+    {
+      "id": "v1.4-query-parser-error-position",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: a parser error prints a raw token number, e.g. unexpected token in expression: Token(54), with no token text and no column. Print the token text, line and column"
+    },
+    {
+      "id": "v1.4-query-error-hints",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: add one corrective hint sentence to the refusals an agent hits most (unknown procedure, undefined variable, unknown function, unsupported clause), as Relate does"
+    },
+    {
+      "id": "v1.4-query-row-limit-truncated",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "api: POST /query has no row limit and no truncated flag; a no-LIMIT scan returned 100000 rows. Add an opt-in limit, off by default, and a truncated field in the response. Check make contract-guard"
+    },
+    {
+      "id": "v1.4-vector-index-rebuild-on-open",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "storage: an mmap store with 10000 64-dim vectors took 11.7 to 17.3 s to open (4 runs, btrfs NVMe, warm cache); the same graph without vectors opened in 2 ms. Measure open time against vector count first, then choose: persist the HNSW index (format bump), lazy build, or parallel build"
+    },
+    {
+      "id": "v1.4-cypher-cycle-match-slow",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: a three-hop cycle MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c)-[:KNOWS]->(a) WHERE a.id = 42 took 17.8 s on 100k nodes and 500k edges (correct answer). Profile before any change"
+    },
+    {
+      "id": "v1.4-cypher-compare-unknown-types-equal",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: compareValues (pkg/query/ast_eval.go) returns 0 for two types it does not know, so WHERE p.nosuch >= 0 returns every node, WHERE p.city >= 1 on a string returns every row, WHERE p.flag < true returns none, and a Go int never differs from an int64. Null and mismatched types must not compare as equal"
+    },
+    {
+      "id": "v1.4-cypher-aggregate-argument-dropped",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: parseReturnItem keeps an aggregate argument only when it is a property or a variable, so RETURN collect(1) answers [] and sum(1) answers 0, and the executor cannot tell count(1) from count(null). Keep the argument expression in the AST; WITH already refuses these"
+    },
+    {
+      "id": "v1.4-cypher-with-where-swallows-error",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: the WITH ... WHERE filter in executeWithChain drops a row when the expression returns an error (if err != nil { continue }), so WITH p.age AS age, count(p) AS c WHERE c IN 5 answers 0 rows and no error"
+    },
+    {
+      "id": "v1.4-cypher-with-skip-limit-applies-to-result",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: SKIP and LIMIT written after WITH apply to the final result, not to the WITH: MATCH (p:Person) WITH p LIMIT 1 MATCH (q:Person) RETURN q.id answered 1 row where openCypher answers 6"
+    },
+    {
+      "id": "v1.4-cypher-call-yield-collision-zero-rows",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: CallStep checks a YIELD name against the bound variables of the input rows, so with zero input rows MATCH (scores:NoSuch) CALL algo.pageRank() YIELD scores raises nothing. Check against the pattern variables of the AST instead"
+    },
+    {
+      "id": "v1.4-cypher-call-argument-parsing",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: an unbound variable as a procedure argument becomes nil and algo.labelPropagation and algo.eMeans then run with defaults; parseCall makes the comma between arguments optional (CALL algo.kHop(1 1) runs); 1e308 lexes as two arguments"
+    },
+    {
+      "id": "v1.4-procedures-ignore-context",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: algo.pageRank, kHop, shortestPath, nodeSimilarity, linkPrediction and detectCycles discard their context, so one procedure call cannot stop at the query timeout, and maxIterations has no cap. Pass ctx into the algorithms and check it per iteration"
+    },
+    {
+      "id": "v1.4-api-respond-json-status-before-encode",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "api: respondJSON writes the status line before it encodes the body, so a value encoding/json refuses (for example -Inf) answers HTTP 200 with an empty body. Encode into a buffer first and answer 500 on failure"
+    },
+    {
+      "id": "v1.4-cypher-explain-call-step-unknown",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: EXPLAIN CALL algo.nope() succeeds and shows step:Unknown, because CallStep has no step name or detail and EXPLAIN does not look the procedure up"
+    },
+    {
+      "id": "v1.4-procedure-registry-unlocked",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: RegisterProcedure writes procedureRegistry with no lock, and CALL now reads that map on every request"
+    },
+    {
+      "id": "v1.4-cypher-three-valued-equality",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: = and <> of plain values are two-valued: p.nosuch <> 1 and p.s <> 1 return every row and null = null is true, where openCypher gives null and drops the row. Only = and <> over an unknown comparison are three-valued (pkg/query/three_valued.go). Changes many queries; needs a changelog entry"
+    },
+    {
+      "id": "v1.4-cypher-pattern-map-float-parameter",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: MATCH (p {id: $v}) with a JSON number (float64) does not find an int64 property, because the pattern map uses MatchStep.valuesEqual (match_helpers.go), and MERGE (p:M {id: $v}) then creates a duplicate node"
+    },
+    {
+      "id": "v1.4-cypher-index-equality-int-float",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: with a property index, WHERE p.age = 40 does not return the node that holds 40.0; the scan path returns it. The index lookup and the scan must agree"
+    },
+    {
+      "id": "v1.4-cypher-order-by-null-not-total",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: the ORDER BY comparator returns 0 for a null or for types with no common order, so it is not a strict weak order and [2, null, 1] sorts to different results for different input orders. Give null and mixed types a fixed place, as openCypher does"
+    },
+    {
+      "id": "v1.4-cypher-min-max-mixed-types-order-dependent",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: MIN and MAX over mixed types or NaN depend on the row order: ['a', 1] gives min a and max a, [1, 'a'] gives 1 and 1"
+    },
+    {
+      "id": "v1.4-cypher-avg-plain-int",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: sum adds a plain Go int but avg does not count it (isSummed in aggregation_functions.go), so avg of int 1 and int64 4 is 5, not 2.5. A plain int comes from COUNT and from procedure columns"
+    },
+    {
+      "id": "v1.4-graphql-compare-numeric-non-number",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "graphql: compareNumeric (pkg/graphql/filtering_eval.go) returns 0 for a value that is not a number, so gte and lte are true for a string or a boolean against a number, and a string gte a string is always true"
+    },
+    {
+      "id": "v1.4-cypher-bare-boolean-where",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: WHERE p.flag with no operator returns no rows, because Eval of a bare property is an error and the lenient filter drops the row; NOT of a function that returns null still coerces to true. Route a bare condition and function results through evalTri"
+    },
+    {
+      "id": "v1.4-cypher-missing-functions-coalesce-exists",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: coalesce(), exists() and the other common openCypher functions are not registered; they gave null and are now refused as unknown. Add coalesce first"
+    },
+    {
+      "id": "v1.4-cypher-function-names-case-sensitive",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: GetFunction matches a function name exactly, though its comment says case-insensitive, so toupper() and TOUPPER() are refused. openCypher function names are case-insensitive"
+    },
+    {
+      "id": "v1.4-cypher-function-error-becomes-null",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: extractValue (pkg/query/ast_eval.go) discards the error a function returns and gives null, so range(1,3,$step) with step 0 and size(range(0, p.id*1000000)) answer null or 0 with no error"
+    },
+    {
+      "id": "v1.4-cypher-expression-position",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: PropertyExpression and FunctionCallExpression hold no line and column, so undefined variable and unknown function errors have no position and are not a SyntaxError. Add the position in parsePrimaryExpression"
+    },
+    {
+      "id": "v1.4-cypher-clause-order-scope",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: the undefined-variable check uses one name set per segment, so MATCH (a) WHERE b.x = 1 CREATE (b) is accepted and answers 0 rows; a name in WHERE before a bare CALL and a CALL argument that names its own YIELD column also pass"
+    },
+    {
+      "id": "v1.4-cypher-names-check-allocations",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: checkQueryNames adds about 1 microsecond and 4 to 5 allocations per query (RETURN 1: 1559 ns to 1822 ns); bindSegment and orderScope build maps per segment"
+    },
+    {
+      "id": "v1.4-cypher-anonymous-start-node-no-rows",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: MATCH ()-[:KNOWS]->(b) RETURN b answers 0 rows; an anonymous start node does not match"
+    },
+    {
+      "id": "v1.4-cypher-distinct-order-by-extra-column",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: RETURN DISTINCT p.city AS c ORDER BY p.id answers one row per node, because the injected sort column makes each row distinct"
+    },
+    {
+      "id": "v1.4-procedure-argument-errors-are-500",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "api: an error a procedure returns for its arguments (algo.kHop: sourceID must be a numeric node ID) is not a RefusalError, so POST /query answers 500 and hides the text"
+    },
+    {
+      "id": "v1.4-cypher-optional-match-parameters",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: resolveParameters in pkg/query/executor.go does not replace a parameter in an OPTIONAL MATCH pattern, so OPTIONAL MATCH (p {id: $v}) binds null in silence for each parameter type"
+    },
+    {
+      "id": "v1.4-cypher-numeric-equality-above-2-53",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: a stored integer above 2^53 and a float parameter compare as equal in WHERE and in a pattern map, because compareOrdered converts the integer to float64"
+    },
+    {
+      "id": "v1.4-cypher-refusal-depends-on-index",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: a query can refuse on a scan and return rows when an index selects fewer nodes, for example MATCH (p:T) WHERE p.q AND p.id = 1 RETURN p.id where another node holds a string in q. The index path in pkg/query/optimizer.go never reads the other node. The same query must give the same answer for both plans"
+    },
+    {
+      "id": "v1.4-cypher-order-by-expression-ignored",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: an ORDER BY expression is never evaluated. RETURN p.name ORDER BY p.age / 0 does not refuse, and an ORDER BY expression does not sort"
+    },
+    {
+      "id": "v1.4-cypher-no-rollback-after-refusal",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: the executor has no rollback, so a query that writes and then refuses keeps its writes and answers 400. Needs a design"
+    },
+    {
+      "id": "v1.4-cypher-list-concatenation",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: [1] + [2] and p.nums + [3] are valid openCypher and are refused as not supported"
+    },
+    {
+      "id": "v1.4-cypher-list-and-in-null-equality",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: [1, null] = [1, null] is true and null IN [1] and 1 IN [null] are false, where openCypher gives null (TCK Comparison1 scenario 6 and 7, List5 scenario 20 to 41)"
+    },
+    {
+      "id": "v1.4-cypher-bound-non-node-variable-rematched",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: WITH 1 AS p MATCH (p:T) WHERE p.pid = 1 SET p.z = 1 binds p again to each matching node and writes them, where openCypher refuses a MATCH of a variable that holds a value that is not a node (matchNode in pkg/query/match_node.go falls through to the scan). Same result with and without an index"
+    },
+    {
+      "id": "v1.4-cypher-vector-step-refusal-depends-on-plan",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: VectorSearchStep selects the top-k nodes before the WHERE filter runs, so a refusal on a row it hides depends on a vector index. The plan-independence rules of evalPredicate do not cover it, because the vector step does not run the other conjuncts"
+    },
+    {
+      "id": "v1.4-cypher-explain-union-runs-second-part",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: EXPLAIN of a UNION runs the second part, because executeUnion runs each later part under EXPLAIN. It must return a plan for each part and run no step. EXPLAIN of a UNION also keeps the missing-parameter check for this reason"
+    },
+    {
+      "id": "v1.4-query-execute-with-text-ignores-with-and-union",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: ExecuteWithText runs the first segment only: a write after WITH answers affected=N and writes nothing, and a UNION returns the rows of its first part. QueryCache.Get and Put also race on the cache map from many goroutines, and the cached plan is not dropped when an index is created or removed. Only cmd/integration-test calls it: make it use the normal path or remove it"
+    },
+    {
+      "id": "v1.4-storage-create-node-keeps-caller-map",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "storage: createLiveNodeLocked stores the properties map and the labels slice of the caller in the live node with no copy and no documented ownership rule, so a caller that changes its map after CreateNode changes the stored node outside the lock and the WAL, and a later SET changes the map of the caller. Copy on create, or document that the store takes ownership, with a measured cost for the bulk path"
+    },
+    {
+      "id": "v1.4-cypher-nested-list-literal",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: the parser refuses a list literal inside a list literal (invalid list element: expected value, got '['), which blocks 27 of the 37 scenarios of TCK List5 at the query level. The 27 scenarios are skipped rows in pkg/query/equality_collections_test.go, and TestInTri_SkipListIsHonest fails when one starts to parse"
+    },
+    {
+      "id": "v1.4-cypher-with-order-by",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: WITH ... ORDER BY does not parse (unexpected token ORDER), with SKIP and LIMIT after it. No scenario of TCK WithOrderBy1 to WithOrderBy4 runs (292 scenarios)"
+    },
+    {
+      "id": "v1.4-cypher-aggregate-in-order-by",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: ORDER BY max(x) and ORDER BY count(n) are refused (an aggregate works only as a whole RETURN or WITH item), and RETURN c.city, count(p) AS c ORDER BY c * -1 is refused as an expression after an aggregate. TCK ReturnOrderBy2 scenario 3 and ReturnOrderBy6 scenario 1 need the first form"
+    },
+    {
+      "id": "v1.4-cypher-parameter-row-cost",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: a parameter costs one map entry in each row that enters a segment, so a WITH chain on 100,000 rows takes about 17 percent more time with a parameter than with a literal, with equal allocations. Replace each ParameterExpression with a literal in the copy of the query that each run already makes for patterns, so no row holds a $name key"
+    },
+    {
+      "id": "v1.4-cypher-set-list-json-number-type",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: SET p.t = [$a, 2] through POST /query stores a general JSON list, where the literal [1, 2] stores an integer list, because JSON gives each number as a float64 and the list then holds mixed number types. Decide the stored type of a list of mixed JSON numbers and add a test"
+    },
+    {
+      "id": "v1.4-cypher-index-uses-first-equality-only",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: extractIndexableCondition returns the first equality of the AND chain, so WHERE p.k = 1 AND p.pid = 1 does not use an index on pid when k has none. Costs speed only: try each equality of the chain"
+    },
+    {
+      "id": "v1.4-cypher-tck-known-gaps-table",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "test: make the openCypher TCK feature files the source of TestCypherKnownGaps. A harness that runs each scenario and records parse-and-pass, parse-and-fail and no-parse gave, on 2026-11-13: ReturnOrderBy2 to 6, 4 of 23 pass; WithOrderBy1 to 4, 0 of 292 run; List5, 10 of 37 run as query text. Commit the harness and the counts so that each parser fix moves a measured number"
+    },
+    {
+      "id": "v1.4-storage-seeded-model-test",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "test: add a seeded test that drives GraphStorage with a random sequence of node and edge creates, updates, deletes and reopens, and compares the store with a model held in plain maps after every third operation, after each reopen, and through both snapshot formats (mmap and JSON). Under vfstest.CrashFS (pkg/vfs/vfstest/crash.go:47, read at 5160638) a crash must leave exactly the model or the model plus the operation in flight, and must never lose an acknowledged write. Run CheckInvariants (pkg/storage/invariants.go:72) at each comparison. A failure prints its seed, and that seed replays it. Idea from the omnigraph-dst crate in ModernRelay/omnigraph. Acceptance: a planted defect (one skipped WAL append) fails within the default seed count, seen red first"
+    },
+    {
+      "id": "v1.4-faultsim-site-guard",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "test: add a guard test for pkg/faultsim. Each Site constant other than None and numSites (pkg/faultsim/faultsim.go:43, read at 5160638) must have a String case, at least one faultsim.Fail call outside the package, and at least one faultsim.Arm call in a test. A site that no test can reach goes on a list with a reason. Both current sites pass (pkg/wal/wal.go:113 and :385, armed in pkg/wal/wal_sweep_test.go:124 and :165), so the guard stops decay as sites are added. Idea from failpoint_names_guard.rs in ModernRelay/omnigraph. Acceptance: a fixture site with no Arm call makes the guard fail, seen red first"
+    },
+    {
+      "id": "v1.4-health-reports-build-version",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "api: GET /health reports version 1.0.0, because pkg/api/server_init.go:318 (read at fa43632) hardcodes it. The build version reaches only the backup manifest (api.BuildVersion, cmd/server/main.go:603), and cmd/server does not set updater.Version, so the update status reports dev. Docker images get an empty version: Dockerfile:22 runs git describe, but .dockerignore:2 keeps .git out and docker-publish.yml sends no version. Use one version source for /health, backups and the update status, send the tag to the Docker build as an ARG, and use runtime/debug.ReadBuildInfo when the version is dev. GitHub #766. Acceptance: a test that sets the build version sees it in /health and in the update status, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-unwind-write-per-item",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: UNWIND $items AS item MERGE (n:L {id: item.id}) SET n.text = item.text, the batch upsert of GitHub #765. The plan puts MergeStep before UnwindStep (pkg/query/executor_plan.go:234 and :239, read at fa43632), so MERGE probably runs before item has a value (not probed). Also needs list elements that are maps, with item.field access. Acceptance: one statement upserts each item of a list parameter, a second run changes nothing, seen red first"
+    },
+    {
+      "id": "v1.4-docker-arm64-binary-arch",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "infra: the linux/arm64 Docker image probably holds amd64 binaries. Both image workflows build linux/amd64,linux/arm64 (.github/workflows/docker-publish.yml:57, release.yml:107, read at e64b9f3), but Dockerfile:21 and :27 set GOARCH=amd64 for each platform. Not probed: proof needs a pull of the published arm64 image, a download that the user must approve first. Fix: FROM --platform=$BUILDPLATFORM for the builder, and GOARCH=$TARGETARCH. Acceptance: a gate fails on a Dockerfile that hardcodes GOARCH, seen red first, and the arm64 image runs on arm64"
+    },
+    {
+      "id": "v1.4-server-shutdown-double-close",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "server: on SIGTERM, cmd/server closes graph storage two times at once: the signal goroutine at cmd/server/main.go:628 (read at e64b9f3), and the deferred Close at :482, which runs when server.Start returns after Shutdown. The second Close logs the false ERROR 'graph storage did not close cleanly ... storage already closed' (seen in 2 of 2 SIGTERM runs on 2026-11-16: a binary from fa43632 and one from the #768 branch). In the other order main can return, and the process can exit, while the goroutine's Close still writes the snapshot (not probed). Close once and wait for it before exit. Acceptance: a SIGTERM test sees one Close, no error line, and a written snapshot, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-optional-match-after-write",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: the parser accepts OPTIONAL MATCH after CREATE, MERGE or SET (the TokenOptional case in pkg/query/parser.go:42, read at e64b9f3, checks only CALL), but the plan runs OPTIONAL MATCH before every write. CREATE (n:L) OPTIONAL MATCH (m:L) RETURN m gave m = null, where openCypher gives the new node (probed by the #769 review at fa43632). Refuse it as MATCH after a write is refused, and name the WITH split. Acceptance: the probe is refused with no write, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-remove-then-set-order",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: REMOVE a.id SET a.id = 5 leaves id null, where openCypher gives 5, because the plan runs SetStep (pkg/query/executor_plan.go:249, read at e64b9f3) before RemoveStep (:254) whatever the text order (probed by the #769 review at fa43632). Refuse SET after REMOVE in one segment, or run the two in text order. Acceptance: the probe gives 5 or is refused, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-clause-after-return",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: the parser accepts a clause after RETURN. UNWIND [1] AS x RETURN x CREATE (n:Z) made a node, where openCypher refuses the query because RETURN must be the last clause of a query part (probed by the #769 review at fa43632). Refuse any clause after RETURN other than ORDER BY, SKIP, LIMIT and UNION. Acceptance: the probe is refused with no write, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-return-limit-zero",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: RETURN ... LIMIT 0 keeps every row, where openCypher keeps none, because the plan reads Query.Limit 0 as 'no limit' (pkg/query/executor_plan.go, the limit step; found by the review of #773 at fa29ac7). WITH ... LIMIT 0 already keeps none since #773. Acceptance: RETURN ... LIMIT 0 gives 0 rows, and a query with no LIMIT still gives all rows, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-repeated-skip-limit",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: RETURN x SKIP 1 SKIP 2 (or LIMIT twice) parses and keeps the last value with no error (the TokenSkip/TokenLimit case in pkg/query/parser.go; found by the review of #773 at fa29ac7). Refuse a repeated SKIP or LIMIT, as repeated RETURN is refused. Acceptance: the probe is refused, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-with-distinct",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: WITH DISTINCT does not parse (unexpected token in expression: 'DISTINCT'), so DISTINCT after WITH and WITH DISTINCT ... SKIP/LIMIT cannot be written (found by the builder of #773). Parse it and apply DISTINCT to the WITH projection before SKIP and LIMIT. Acceptance: WITH DISTINCT a.g AS g RETURN g gives one row per value, and WITH DISTINCT ... LIMIT 1 gives one row, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-skip-limit-parameter",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: SKIP and LIMIT accept only a number literal after RETURN and after WITH; SKIP $n and LIMIT $n are refused at parse (parseSkipLimitValue, #773). openCypher accepts a parameter. Accept a non-negative integer parameter and refuse any other value at run time. Acceptance: RETURN x LIMIT $n with n = 2 gives 2 rows, and n = -1 or 'a' is refused, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-merge-after-unwind-auto-split",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: UNWIND $items AS item MERGE (n:L {id: item.id}) in one query part is refused (clauseAfterUnwindError, #769), because the plan runs MERGE before UNWIND. GitHub #765 asks for this standard form. Make the parser end the query part before such a clause with an implicit WITH that carries every bound variable, so the clause runs once per row. The same split could replace the other clause-order refusals of #769 and #773. Needs the parser to know each bound variable. Acceptance: the batch upsert of #765 works without WITH item, and each refusal it replaces gives the openCypher result, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-merge-null-property",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: MERGE (n:L {id: null}) and MERGE with a null $param are not refused, where openCypher refuses a MERGE whose property value is null; CREATE with a null property value stores a null property, where openCypher stores none (found by the builder of the #765 part 2 change; row expressions already refuse null in MERGE). Acceptance: both MERGE forms are refused with no write, and CREATE (n {a: null}) stores no property a, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-pattern-map-same-pattern-variable",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: a pattern property map cannot read a variable that the same pattern binds: MATCH (a:L)-[:R]->(b:L {id: a.id}) is refused with 'variable a is not bound where the pattern property map uses it', where openCypher accepts it (found by the builder of the #765 part 2 change). Acceptance: the probe gives the openCypher rows, with and without an index on L.id, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-pattern-map-row-value-index",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "perf(query): a pattern map with a row value, as in UNWIND $items AS item WITH item MERGE (n:L {id: item.id}), uses no property index: each row scans every node of the tenant (match_node.go, GetAllNodesForTenant). 500 items took 235 ms against 1,000 nodes and 717 ms against 4,000 nodes in the review probe of the #765 part 2 change. Look up a row value through the property index when one exists. Acceptance: the batch upsert with an index on L.id reads the index for each row (count the index reads), and the JSON-mmap oracle still holds, seen red first"
+    },
+    {
       "id": "v1.4-set-encryption-live-store",
       "track": "v1.4",
       "status": "pending",
@@ -546,6 +1044,14 @@
     }
   ],
   "deps": [
+    {
+      "from": "v1.4-cypher-merge-after-unwind-auto-split",
+      "to": "v1.4-cypher-unwind-write-per-item"
+    },
+    {
+      "from": "v1.4-cypher-unwind-write-per-item",
+      "to": "v1.4-cypher-unwind-literal"
+    },
     {
       "from": "v1.4-sdk-parity",
       "to": "v1.4-graphql-index-pagination"
@@ -593,6 +1099,14 @@
     {
       "from": "v1.4-snapshot-rlock-panic-safety",
       "to": "v1.4-lock-panic-safety"
+    },
+    {
+      "from": "v1.4-cypher-call-yield-returns-null",
+      "to": "v1.4-cypher-call-bare-does-not-run"
+    },
+    {
+      "from": "v1.4-query-error-hints",
+      "to": "v1.4-query-parser-error-position"
     }
   ]
 }

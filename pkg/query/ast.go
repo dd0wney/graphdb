@@ -135,7 +135,7 @@ type Assignment struct {
 
 // UnwindClause represents an UNWIND operation
 type UnwindClause struct {
-	Expression *PropertyExpression
+	Expression Expression
 	Alias      string
 }
 
@@ -157,11 +157,24 @@ type MergeClause struct {
 type WithClause struct {
 	Items []*ReturnItem
 	Where *WhereClause
+	// Skip and Limit are nil when absent. A LIMIT of 0 is valid and keeps no
+	// row, so a plain int could not tell it from "no LIMIT".
+	Skip  *int
+	Limit *int
 }
 
 // ParameterRef represents a parameter reference in property maps ({name: $name})
 type ParameterRef struct {
 	Name string // "name" from $name
+}
+
+// RowExprRef is a pattern property value that reads a row variable, such as
+// {id: item.id} after UNWIND ... WITH item. A *ParameterRef is the same for
+// every row and the executor resolves it once, before the query runs. This
+// value differs for each row, so each step that reads a pattern map calculates
+// it against that row's bindings (resolveRowProps).
+type RowExprRef struct {
+	Expr Expression
 }
 
 // UnionClause represents a UNION between query segments

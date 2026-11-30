@@ -10,6 +10,388 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`UNWIND` takes any expression, not only a property reference (#765).** `UNWIND $xs AS x`,
+  `UNWIND [1, 2, 3] AS x` and `UNWIND $items AS item RETURN item.id` now work, so a client can send
+  a list in one request instead of one request per item. A stored array (`StringArrayValue`,
+  `IntArrayValue`) and a typed-slice parameter from a Go caller now unwind one row per element; they
+  gave one row that held the whole list. `UNWIND` uses the list rule that `=` and `IN` already use:
+  every list except bytes.
+- **A pattern property map takes an expression that reads a row variable (#765).** A batch upsert
+  now runs in one request: `UNWIND $items AS item WITH item MERGE (n:L {id: item.id}) SET n.text =
+  item.text RETURN n.id`. The map `{id: item.id}` is calculated for each row in `CREATE`, `MERGE`
+  (the node, the relationship, `ON CREATE` and `ON MATCH`), `MATCH` and `OPTIONAL MATCH`. A second
+  run with the same items adds no node. A `MERGE` whose key is null for any row is refused before
+  that `MERGE` writes, as openCypher refuses it; a clause earlier in the query keeps its writes,
+  because Cypher writes in graphdb are not transactional (coord
+  `graphdb:v1.4-cypher-no-rollback-after-refusal`). A pattern map with a row value does not use a
+  property index: each row scans the tenant's nodes, so 500 items took about 0.7 s against 4,000
+  nodes in a probe. `MERGE` directly after `UNWIND` in the same
+  segment, without `WITH`, is still refused: graphdb runs `MERGE` before `UNWIND` in a segment, so
+  the `MERGE` would run once with no item. The `WITH item` starts a new segment, and the `MERGE`
+  then runs once for each row. A negative number in a map, such as `{id: -1}`, parses now; it was
+  a syntax error (coord `graphdb:v1.4-cypher-negative-literal-in-map`).
+
+### Changed
+- **Breaking: clauses that graphdb runs in a different order from the text around `UNWIND` are now
+  refused.** In one query segment graphdb runs `MATCH`, `OPTIONAL MATCH` and `MERGE` before
+  `UNWIND`, and `CREATE`, `SET`, `REMOVE`, `DELETE` and `DETACH DELETE` after it. The parser now
+  refuses both of these classes, with a message that names the `WITH` split:
+  - `MATCH`, `OPTIONAL MATCH` or `MERGE` written after `UNWIND` in the same segment, for example
+    `MATCH (a) UNWIND a.tags AS t MERGE (n:T)`;
+  - `UNWIND` written after `CREATE`, `SET`, `REMOVE`, `DELETE` or `DETACH DELETE` in the same
+    segment, for example `MATCH (a) SET a.n = a.n + 1 UNWIND a.tags AS t` or `CREATE (n:L {tags:
+    $tags}) UNWIND n.tags AS t`.
+
+  Forms in both classes parsed in earlier releases, with `UNWIND` of a property reference, and ran
+  in plan order, not text order. A write before `UNWIND` ran once per element, or not at all for an
+  empty list: `SET a.n = a.n + 1` added the list length, and `CREATE (n:L {tags: $tags}) UNWIND
+  n.tags` made no node. A `MERGE` after `UNWIND` ran once, before the list was read, so it ran for
+  an empty list too and could not use the element. With list literals and parameters now allowed,
+  the same order would also make `UNWIND [] AS x MERGE (n:L)` create a node. Split such a query
+  with `WITH`, which gives the openCypher result: `MATCH (a) UNWIND a.tags AS t WITH a, t MERGE
+  (n:T)`, or `MATCH (a) SET a.n = a.n + 1 WITH a UNWIND a.tags AS t`.
+- **Breaking: more clauses that graphdb runs in a different order from the text are now refused.**
+  In one query segment graphdb runs `MATCH`, `WHERE`, `OPTIONAL MATCH`, `CALL`, `MERGE`, `UNWIND`,
+  `CREATE`, `SET`, `REMOVE`, `DELETE` and `RETURN` in that order, whatever the text order. The
+  parser now refuses three more classes, with a message that names the `WITH` split (or, for the
+  last class, `RETURN`):
+  - `OPTIONAL MATCH` written after `CREATE`, `MERGE`, `SET`, `REMOVE` or `DELETE`, for example
+    `CREATE (n:L {k: 1}) OPTIONAL MATCH (m:L) RETURN m.k`, which gave `null` for `m.k`;
+  - `CREATE`, `SET` or `REMOVE` written after a clause that the plan runs later: `SET` or `REMOVE` or
+    `DELETE` before `CREATE`, `REMOVE` or `DELETE` before `SET`, and `DELETE` before `REMOVE`
+    (`DETACH DELETE` counts as `DELETE`), for example `MATCH (a:A) REMOVE a.id SET a.id = 5 RETURN
+    a.id`, which left `id` null because `SET` ran first;
+  - `MERGE` written after `CREATE`, `SET`, `REMOVE` or `DELETE` when an earlier `MERGE` hid the write
+    from the old check, for example `MERGE (x:L {k: 1}) SET x.k = 2 MERGE (y:L {k: 2})`, which made
+    two `L {k: 2}` nodes because both `MERGE`s ran before the `SET`;
+  - any clause written after `RETURN`, except `ORDER BY`, `SKIP`, `LIMIT` and `UNION`, for example
+    `UNWIND [1] AS x RETURN x CREATE (n:Z)`, which created the node although `RETURN` ends a query
+    part in openCypher. Put the clause before `RETURN`.
+
+  The first three classes parsed in earlier releases and gave the plan-order result with no error.
+  Split them with `WITH`, which gives the openCypher result: `CREATE (n:L {k: 1}) WITH n OPTIONAL
+  MATCH (m:L) RETURN m.k`, or `MATCH (a:A) REMOVE a.id WITH a SET a.id = 5 RETURN a.id`. In the last
+  class, a write, `MATCH`, `OPTIONAL MATCH` or `UNWIND` after `RETURN` parsed before and ran as if
+  written before it. `WITH` after `RETURN` also parsed, and the query then dropped the `RETURN`.
+  `WHERE` after `RETURN` was already refused; only its message changes.
+
+### Security
+- **The development `docker-compose.yml` no longer publishes its ports to the network.** The server
+  (8080), the license server (8082) and Postgres (5432) were published on every network interface.
+  That file sets a public default `JWT_SECRET`, with which anyone who could reach the server could sign
+  their own tokens, and a fixed Postgres password. The ports are now published on `127.0.0.1` only. Set
+  `GRAPHDB_BIND=0.0.0.0` to reach them from other machines on purpose. `docker-compose.prod.yml` and
+  the deployment scripts, which write their own compose file, are unchanged.
+
+### Fixed
+- **The server wrote no snapshot when SIGTERM or SIGINT stopped it.** The signal handler closed
+  graph storage and called `os.Exit`, while `main`, which `Shutdown` had let return, ran a deferred
+  `Close` of its own. The two raced, and the process exited before the snapshot was written: in 10 of
+  10 SIGTERM runs of v1.12.1-era code there was no `snapshot.mmap`, once a 0-byte
+  `snapshot.mmap.tmp`. No acknowledged write was lost, because the WAL was never truncated and each
+  restart replayed it (5 of 5 nodes back in every run). The cost is that a server always stopped by
+  a signal never takes a snapshot: its WAL grows on every restart and every start replays all of it.
+  From v1.4.0 the losing `Close` also logged a false `graph storage did not close cleanly ... storage
+  already closed` error. The code is the same from v1.0.0. Shutdown now has one owner, which drains
+  HTTP, then closes storage once and exits only after `Close` returns. The first stop after the
+  upgrade writes the snapshot and truncates the WAL.
+- **`WITH ... SKIP` and `WITH ... LIMIT` were ignored, and a write after them changed more rows than
+  the query named.** `MATCH (a) WITH a SKIP 1 DETACH DELETE a` deleted every node. openCypher deletes
+  all but one. `MATCH (p:Person) WITH p LIMIT 1 MATCH (q:Person) RETURN q.id` gave 1 row, and
+  openCypher gives one row for each `Person` (6 in the test store). The parser read `SKIP` and
+  `LIMIT` after a `WITH` as the first token of the next query part, and only `RETURN` reads them.
+  Each release from v0.4.0, where the parser first read `WITH`, has the defect. `SKIP`, then `LIMIT`, now apply
+  to the rows that the `WITH` projects, after aggregation. The same defect had a second form: a
+  `SKIP` or `LIMIT` written before `RETURN`, or in a query part with no `RETURN`, limited nothing,
+  so `MATCH (p:Person) LIMIT 1 DETACH DELETE p` deleted every node. openCypher does not accept that
+  query. A `SKIP` or `LIMIT` that does not follow `RETURN` is now refused, because only `RETURN` or
+  the `WITH` before it can own one. A `WITH` that has
+  `SKIP` or `LIMIT` and also a `WHERE` is refused: "WHERE with SKIP or LIMIT after WITH is not
+  supported yet: split the query with a second WITH". openCypher writes `WHERE` after `SKIP` and
+  `LIMIT`, and the order in which they filter is not yet confirmed from a local source, so a
+  refusal is safer than a guess. The value of `SKIP` and `LIMIT` after `WITH` is a number, and `LIMIT 0` keeps no rows. (Under `RETURN`, `LIMIT 0` still keeps every row; coord `graphdb:v1.4-cypher-return-limit-zero`.)
+  A user who ran `SKIP` or `LIMIT` before a write, after `WITH` or not, must check what that write
+  changed. `ORDER BY` after `WITH` is still refused
+  (coord `graphdb:v1.4-cypher-with-order-by`).
+- **The `linux/arm64` Docker image held `amd64` binaries.** Both image workflows build
+  `linux/amd64` and `linux/arm64`, but each `go build` in the `Dockerfile` set `GOARCH=amd64`, so the
+  arm64 image put amd64 binaries on an arm64 base. Nobody ran the published arm64 image to confirm
+  the failure; the `Dockerfile` decides it. The builder stage now runs on the build host
+  (`--platform=$BUILDPLATFORM`) and compiles for `$TARGETOS`/`$TARGETARCH`.
+- **A write query that used a property index ignored every other condition of its `WHERE`.**
+  With an index on `pid`, `MATCH (p:T) WHERE p.pid = 1 AND p.k > 5 DELETE p` deleted a node whose
+  `k` is 1, although the `WHERE` is false for it. The index took the row, the `DELETE` ran on it,
+  and the `WHERE` ran after the `DELETE`. `SET`, `REMOVE`, `DETACH DELETE`, `CREATE` and `MERGE`
+  after such a `MATCH` wrote in the same way. A write that changed the property that the `WHERE`
+  reads, for example `SET p.k = 9` with `p.k = 1`, answered `affected` 0 for a row that it changed.
+  With no index on the property, each of these queries was correct. A read query returned the right
+  rows. The cause is in the shape of `applyFilterPushdown`, which put the filter after the first
+  `MatchStep` and, once the index had replaced that step, at the end of the plan. That code is the
+  same in each release from v1.0.0 to v1.12.0, so each of them has the defect.
+  The filter now stays directly after the step that reads the nodes, and `Optimize` checks this on
+  every plan and runs the unoptimised plan if a pass breaks it. A user who ran such queries must
+  check each `SET`, `REMOVE`, `DELETE`, `CREATE` or `MERGE` query that has a `WHERE` with an equality
+  on an indexed property and one more condition. Look for nodes that were deleted or changed, and
+  for nodes or relationships that were created, when the other condition was false.
+
+  The same index path had a second defect. With a property index, a `MATCH` after a `WITH` lost
+  the rows of the `WITH`, and a parameter in another condition of the `WHERE` read as null. A write
+  therefore ran when the first part of the query matched nothing, and a read returned no rows.
+  For example, `MATCH (a:Nope) WITH a MATCH (p:T) WHERE p.pid = 1 DELETE p` deleted every node
+  with `pid` 1 although no `:Nope` node exists, and `MATCH (p:T) WHERE p.pid = 1 AND p.k > $one
+  SET p.x = 1` wrote nothing and `... RETURN p.pid` returned no rows, although the node matched.
+  A variable that the `WITH` had bound was also not kept to the same node. With no index, both
+  queries were correct. The same releases, v1.0.0 to v1.12.0, have this defect. The index now only
+  supplies the candidate nodes, and the code of `MatchStep` binds them to each input row. A user
+  must also check each query that has an indexed equality and follows a `WITH`, or has a `$name`
+  parameter in the same `WHERE`, whether it reads or writes.
+- **A bare boolean in a predicate position now works.** `WHERE p.b`, `WITH p.b AS b WHERE b`,
+  `OPTIONAL MATCH ... WHERE q.b` and `CASE WHEN p.b THEN ...` returned no rows (or null) because
+  `Eval` of a property was always an error and the lenient filter dropped each row. One function,
+  `evalPredicate`, now decides each of these places, and only true selects.
+- **`NOT` of a function or `CASE` that gives null is now null.** `WHERE NOT toBoolean(p.s)` kept
+  the row where `toBoolean` gave null, because the operand fell through to a two-valued `Eval`.
+  The row is now removed, as openCypher requires.
+- **An `ORDER BY` expression is now evaluated and sorts, where it was ignored.** `ORDER BY
+  p.age + 1`, `-p.age`, `toUpper(p.name)` and `CASE ... END` returned the rows in match order with
+  no error, and `ORDER BY p.age / 0` did not refuse. The expression is now evaluated once for each
+  row, over the variables of the row and the aliases of `RETURN` (an alias wins over a variable of
+  the same name), and it sorts with `ASC`, `DESC` and further sort items. The value never reaches
+  the result. An arithmetic or type error in the expression stops the query with a 400. Two forms
+  cannot sort and are refused as not supported: an `ORDER BY` expression after an aggregate, and an
+  `ORDER BY` expression with `RETURN DISTINCT`. Order by a returned column or alias in those
+  queries. `WITH ... ORDER BY` is not valid syntax here, as before.
+
+### Changed
+- **The column name of a bare variable has no trailing dot.** A result column that names a
+  variable with no property was `n.`, with a dot after the variable. It is now the variable
+  alone, in `columns` and as the key of each row, in `POST /query` and in the Go API.
+  `MATCH (n) RETURN n` named its column `n.` and now names it `n`.
+  `MATCH (p:Person) WITH p.age AS age RETURN age` named its column `age.` and now names it `age`.
+  `MATCH (n) RETURN count(n)` named its column `COUNT(n.)` and now names it `COUNT(n)`.
+  The old name is not kept beside the new one. A client that reads a row by the old key, for
+  example `row["n."]`, must change to the new key, `row["n"]`. A column with a property
+  (`n.name`, `COUNT(n.age)`) and a column with an alias (`AS x`) keep their names.
+- **A non-boolean operand of `NOT`, `AND`, `OR` or `WHERE` is now an error, where it was coerced.**
+  `WHERE NOT n.s` with a string or number property used to read a non-empty string, a non-zero
+  number, a list or a node as true. It now stops the query with HTTP 400 and
+  `a boolean is necessary here, but the value is a string` (or integer, float, list, map, node).
+  null stays unknown, so a row with no value is dropped, not refused. `CASE WHEN` follows the
+  same rule. These forms selected rows before and now answer 400, because the value is not a
+  boolean: `WHERE search(p.name, 'alice')` (the function returns a float score, so write
+  `WHERE search(p.name, 'alice') > 0.5`), `WHERE size(p.name)`, `WHERE length(...)`,
+  `WHERE id(p)`, `WHERE abs(...)`, `WHERE keys(p)`, `WHERE labels(p)`, `WHERE toString(p.b)`,
+  `WHERE p.n + 0`, `WHERE -p.n`, `WHERE $x` with a string parameter, and
+  `WITH count(p) AS c WHERE c`. `CASE WHEN <condition>` selects the `ELSE` branch when the
+  condition is null, and the condition of a function that fails reads as null, so
+  `CASE WHEN toBoolean(p.tags) THEN 'y' ELSE 'n' END` with a list property gives 'n' where it gave null.
+- **`=` and `<>` with a null operand now give null, and `WHERE` removes the row.** A null operand
+  is a null literal, a property the node does not have, a null parameter, a null variable from
+  `OPTIONAL MATCH`, or an operand that is itself unknown. `null = null` and `null <> null` are null.
+  `WHERE p.x = null` returned the nodes that have no `x` before and returns no rows now. It was
+  never the correct form: write `WHERE p.x IS NULL`. `WHERE p.x <> 1` no longer returns a node
+  that has no `x`. Two non-null values of different types are still not equal, so `'a' = 1` is
+  false and `'a' <> 1` is true. `RETURN` shows null in place of true or false for these forms.
+  The simple `CASE p.x WHEN ...` form already matched no branch for a null operand and is unchanged.
+
+  | Query | Before | Now |
+  |---|---|---|
+  | `WHERE p.nosuch <> 1` | every node | no rows |
+  | `WHERE p.a <> 1` (a is 1, 2, none) | the nodes with a=2 and with no `a` | the node with a=2 |
+  | `WHERE p.nosuch = null` | every node | no rows |
+  | `WHERE p.a = null` | the nodes with no `a` | no rows |
+  | `WHERE p.a = $v`, `v` null | the nodes with no `a` | no rows |
+  | `WHERE NOT (p.nosuch = 1)` | every node | no rows |
+  | `WHERE p.s <> 1`, `s` a string | every node | the nodes that have an `s` |
+  | `RETURN null = null` | true | null |
+  | `RETURN 1 = null` | false | null |
+  | `RETURN p.nosuch <> 1` | true | null |
+  | `RETURN 'a' = 1` | false | false |
+  | `SET n.x = (p.a = p.nosuch)` | stores false | removes `x` |
+
+  `IN`, and `=` and `<>` of lists and maps, follow the same null rule. A null inside a list or a
+  map makes the comparison null, unless a different length, a different key set or another element
+  already makes it false. `x IN list` is true if one element equals `x`, null if none does and one
+  comparison is null, and false otherwise. `x IN null` is null, and `x IN []` is false, also for a
+  null `x`. `WHERE x IN $list` returns the same rows as before, because null and false both remove
+  a row. `WHERE NOT (x IN $list)` now returns no row for a `$list` that holds a null and does not
+  hold `x`. The simple `CASE` form matches a `WHEN` branch only when the equality is true. The
+  pattern property match (`MATCH (n {tags: $v})`), `MERGE` and uniqueness rules still compare a
+  stored value with a pattern, and are not changed. A stored float32 vector compares with a
+  JSON number at float32 precision, so `WHERE p.embedding = $vec` still finds the node. The reference is the openCypher TCK:
+  `Comparison1.feature` scenarios 6 and 7, `List3.feature` and `List5.feature` scenarios 20 to 41.
+
+  | Query | Before | Now |
+  |---|---|---|
+  | `RETURN null IN [1]` | false | null |
+  | `RETURN 1 IN [null]` | false | null |
+  | `RETURN 1 IN [1, null]` | true | true |
+  | `RETURN 4 IN [1, null, 3]` | false | null |
+  | `RETURN null IN []` | false | false |
+  | `RETURN [1, null] = [1, null]` | true | null |
+  | `RETURN [null] = [1]` | false | null |
+  | `RETURN [1] = [1, null]` | false | false |
+  | `RETURN [1, 2] <> [1, null]` | true | null |
+  | `WHERE NOT (p.a IN [2, null])`, `a` is 1 | the node | no rows |
+- **An arithmetic error now stops the query with HTTP 400, where it returned null.**
+  `RETURN 1 / 0`, `RETURN 1 % 0`, `RETURN 'a' + 1` and `RETURN -'a'` returned a null column; the
+  same holds for `p.name + 1` over a string property and for `10 / p.zero`. They now fail with
+  `Query error: division by zero`, `modulo by zero` or `cannot apply + to string and integer`.
+  The refusal applies in `RETURN`, `WITH`, `WHERE`, `SET`, function arguments and `CALL`
+  arguments. A `WHERE`, `WITH ... WHERE` or `OPTIONAL MATCH ... WHERE` filter used to drop the row
+  of such an error, so `WHERE p.age / 0 > 1` returned no rows; it now stops the query. `SET n.x =
+  n.i / 0` already failed and now answers 400, not 500, and `SET n.x = 100 / n.age + 1` or
+  `SET n.x = toString(1 / n.age)` no longer removes `x` where `age` is 0.
+  The message names the operator and the Cypher types (integer, float, string, boolean, list,
+  map) and never a value. `[1] + [2]` is valid openCypher that this executor does not support; it
+  is refused with `list concatenation with + is not supported`. A null operand is still null
+  (`1 + null`, `null / 0`), and a `CASE` branch or the right side of `AND` or `OR` that is not
+  evaluated cannot refuse. Every Go number kind computes as `int64` or `float64`, so a
+  procedure column such as `count` and a library caller's `int` parameter work in arithmetic.
+  Integer overflow and the errors of functions and `CASE` keep their behaviour.
+  Float division by zero (`1.0 / 0`, `0.0 / 0.0`) is refused too. openCypher gives infinity or NaN
+  there; this server refuses on purpose, because a JSON response cannot carry either value.
+  **A query that writes and then refuses keeps its writes.** The executor has no rollback, so
+  `CREATE (n:New {v: 1}) RETURN n.v / 0` leaves the node, and `MATCH (n:Person) SET n.y = 1 RETURN
+  n.name + 1` writes `y` on every node, and both answer 400. A client must not send such a query
+  again without a check of the store.
+- **`ORDER BY`, `MIN` and `MAX` use one total order of values.** A null sorts last for `ASC` and
+  first for `DESC`, where its place depended on the input order before. The old comparison
+  reported "equal" for a null against any value, and for two values of different types, so
+  `[2, null, 1]` sorted differently for different input orders. `MIN` and `MAX` gave the same
+  fault: `['a', 1]` gave `'a'` as the minimum and the maximum, and `[1, 'a']` gave `1` for both.
+  The order of types, ascending, is: map, node, relationship, list, string, boolean, number, NaN,
+  null. `DESC` reverses all of it. Inside one type: numbers by value across integer and float,
+  false before true, strings by bytes, lists element by element with a shorter prefix first,
+  nodes and relationships by id. Two maps compare by their sorted keys and then their values in
+  key order, which the openCypher TCK does not fix. The reference is the openCypher TCK, features
+  `ReturnOrderBy1` and `Aggregation2`. `MIN` and `MAX` still skip null, and now also take a list
+  or a map: `MIN` of a list property over mixed values returns the list, as `Aggregation2` [12]
+  requires, where the list was skipped before. The comparison operators (`<`, `>`, `<=`, `>=`,
+  `=`, `<>`) are not changed, and a comparison of values with no common order still gives null.
+- **A query that names a variable no clause defines is now an error, where it gave null.**
+  `MATCH (p:Person) RETURN q.name` returned a column of nulls, `MATCH (p) SET q.x = 1` wrote
+  nothing, and `CALL algo.labelPropagation(nosuch)` ran with its default values. The executor now
+  reads the parsed query before any step runs and refuses with `undefined variable: q (in RETURN)`.
+  The check covers the whole `WITH` chain and both sides of a `UNION`, so an earlier segment that
+  writes does not run. The refusal does not depend on the data: a `MATCH` that finds no rows is
+  refused too. After a `WITH`, only the names it binds are in scope. A `CALL` with no `YIELD`
+  disables the check for the names after it, because its columns are known only when it runs.
+- **A call to a function that is not registered is now an error, where it gave null.**
+  `RETURN nosuchfn(1)` returned null; it now fails with `unknown function: nosuchfn()`, in any
+  clause, before any step runs. Function names are case-sensitive, as they were at evaluation:
+  `toupper` is not `toUpper`. `vector.similarity` is unknown until `SetVectorSearch` wires the
+  executor. An aggregate inside an expression, such as `size(collect(n.x))`, is refused the same
+  way; an aggregate works only as a whole `RETURN` or `WITH` item.
+- **`POST /query` answers 400 with the message for a refused query, where it answered 500.** An
+  undefined variable, an unknown function, an unknown procedure, a `YIELD` column the procedure
+  does not return, and the `WITH` refusals now give `Query error: <message>`. Every other executor
+  error keeps the 500 and the hidden text.
+- **A comparison with no order is null, and `NOT`, `AND` and `OR` follow three-valued logic.** An
+  ordering comparison (`>`, `<`, `>=`, `<=`) with a null, or between types with no common order, is
+  now null and `WHERE` removes the row; before, `>=` and `<=` passed it. `NOT`, `AND` and `OR`
+  follow the Kleene rules over such a comparison, and `NOT` of a null value is null, so
+  `WHERE NOT n.flag` no longer returns a node that has no `flag` property. Use
+  `n.flag IS NULL OR NOT n.flag` for the old result. `WHERE n.b AND n.c` and `WHERE n.b OR n.c` over
+  boolean properties now work; before, a bare property in `AND` or `OR` was an error and dropped every row.
+- **`RETURN` of an unordered comparison gives null, where it gave false.** `SET n.x = <comparison>`
+  removes the property `x` when the comparison is null, as `SET n.x = null` does; before, it stored
+  `true` or `false`.
+
+### Added
+- **`range(start, end[, step])`.** It returns the integers from `start` to `end`, both included,
+  as openCypher does: `step` is 1 when absent, a negative `step` counts down, and a range that
+  cannot reach `end` is the empty list. A `step` of 0, an argument that is not an integer, and a
+  list of more than 1,000,000 elements are errors. A literal fault is refused before the query
+  runs. A fault that is known only at run time, such as a parameter `$step` of 0, still gives null,
+  because the evaluator discards a function's error; that is a wider change, not made here.
+- **Context-aware algorithm variants, for library callers.** Each is the existing function with a
+  leading `context.Context`; the old function is unchanged and calls it with `context.Background()`.
+  In `pkg/algorithms`: `PageRankForTenantContext`, `ShortestPathForTenantContext`,
+  `KHopNeighboursForTenantContext`, `NodeSimilarityPairForTenantContext`,
+  `PredictLinkScoreForTenantContext`, `DetectCyclesForTenantContext`. In `pkg/vector`:
+  `(*Emeans).TrainContext`. Each returns an error that wraps `ctx.Err()` and no partial result.
+
+### Fixed
+- **A response that JSON cannot encode answers 500, not 200.** A value such as an infinite float
+  made the encoder fail after the status line went out, so the client got status 200 with an empty
+  or cut body. The server now encodes first and answers 500 with a JSON message that tells the
+  client to read the state before it retries.
+- **The answer of a query no longer depends on an index or on the order of the operands of `AND` and `OR`.**
+  Take `MATCH (p:T) WHERE p.q AND p.id = 1 RETURN p.id AS id`, where node 2 holds a string in `q`.
+  With an index on `id` the query returned node 1, and with no index it was refused, because the scan read
+  node 2 and `p.q` is not a boolean; `WHERE p.id = 1 AND p.q` was not refused on the scan either. An error
+  in one operand of `AND` or `OR` is now discarded when the other operand decides the result (`false AND
+  error` is false, `true OR error` is true), and a `WHERE` or `CASE WHEN` condition that has a conjunct
+  which is false or unknown excludes the row whatever error another conjunct gives. An error on a row
+  that no conjunct excludes is still refused, with and without an index.
+- **A numeric property in a pattern map matches across integer and float.** `MATCH (p {id: $v})` and
+  `MERGE (p:M {id: $v})` now find a stored integer 7 when `/query` delivers the JSON number 7 as the float
+  `7.0`, by the rule `WHERE p.id = $v` uses; before, the match failed and each `MERGE` created another node.
+- **A parameter in a pattern property map is resolved in each clause and each query segment.**
+  `OPTIONAL MATCH (p {id: $v})`, a `MATCH` or `OPTIONAL MATCH` after `WITH`, and each later part of a `UNION`
+  kept the unresolved `$v`, which equals no stored value, so the query bound null or returned no rows with no
+  error. A parameter that the caller did not supply now fails with `missing parameter: $v` in each of these
+  places, and `Execute` (no parameters at all) refuses the same query instead of returning no rows. A parsed
+  query that runs twice with different parameters now uses the second values; before, the first run's values
+  stayed in the query. A parameter in `WHERE`, `RETURN`, `SET`, an `ORDER BY` expression or a `CALL` argument after a `WITH`, in
+  `WITH ... WHERE`, or in a later part of a `UNION` read as null before, so the query returned no rows or
+  partial rows with no error; it now has its value. A parameter that the caller did not supply is a refusal
+  that names it, in every expression and every segment, through every entry point: `Execute`,
+  `ExecuteWithContext`, `ExecuteWithOptions` and `ExecuteWithText` returned no rows, or a null row, and
+  `POST /query` with no `parameters` field did the same. `POST /query` answers 400 for it where it answered
+  500 for `WHERE` and `SET`. A run reads only the parameters that its own entry point set: a nested call
+  with the context of an outer run no longer sees the outer values. A parameter inside a list literal
+  (`RETURN [1, $v]`, `WHERE p.id IN [$v, 2]`, `SET p.tags = [$a, 'x']`) is resolved; before, the response
+  held an internal object (`[1,{"Name":"v"}]`) and the `IN` test lost the row. `EXPLAIN` returns its plan
+  through every entry point, with or without parameter values; `ExecuteWithText` used to run an `EXPLAIN`
+  query. `PROFILE` of a query with `WITH`, or of a `UNION`, ran the first segment only and answered
+  `affected=N` (and skipped a write after the `WITH`); it now returns the rows of the query without
+  `PROFILE`, and its profile covers every segment. One parsed query can run from more than one goroutine:
+  the executor no longer writes the bindings of the next `WITH` segment into the query.
+- **Booleans order, and every Go number kind compares by value.** `false` sorts before `true`, and
+  `=`, `!=`, `IN`, `ORDER BY`, `MIN` and `MAX` compare `int`, `int64`, the other integer kinds and
+  floats by value; before, a Go `int` never differed from an `int64` and a string compared equal to
+  a number in `CASE`.
+- **A `CALL` stops at the query timeout.** `algo.pageRank`, `algo.kHop`, `algo.shortestPath`,
+  `algo.nodeSimilarity`, `algo.linkPrediction` and `algo.detectCycles` discarded the context of the
+  query, so a `CALL` ran to its end after the timeout passed or the client left. A `CALL` now stops
+  at the query timeout: `POST /query` answers 408, and a `CALL` returns no rows. `algo.eMeans` also
+  stops inside its training loop. The check costs one counter and one compare per node visited,
+  with a context call once every 1024 nodes. `algo.pageRank` has no cap on `maxIterations`, by a
+  decision of the owner, and the query timeout is the control.
+  A cancelled `(*vector.Emeans).TrainContext` leaves the model as it was before the call.
+
+## [1.12.1] - 2026-11-14
+
+A patch release from the branch `release/v1.12.x`, which starts at `v1.12.0`. It is not an ancestor
+of `main`. It contains only corrections for Cypher queries that deleted or changed data that the
+query did not select, in each release from v1.0.0 to v1.12.0. See the advisory
+[GHSA-fjm7-wf5c-2jhh](https://github.com/dd0wney/graphdb/security/advisories/GHSA-fjm7-wf5c-2jhh)
+and the [release notes](https://github.com/dd0wney/graphdb/releases/tag/v1.12.1) for the affected
+queries and for what a user must check.
+
+### Fixed
+- **A write query that used a property index ignored every other condition of its `WHERE`, and an
+  index lookup lost the rows that entered it.** This is the backport of #752. `main` has the same
+  correction under `[Unreleased]`.
+- **A `$name` parameter read as null after a `WITH`, in a later `UNION` branch, in an
+  `OPTIONAL MATCH` pattern map and in a list literal, and a parameter that was missing from the
+  parameter map was not refused in many places.** The release branch has a narrow correction
+  (#758). `main` has the full correction (#741, #754), which also refuses a query that names a
+  parameter and has no parameter map, and which gives `PROFILE` its parameters. v1.12.1 does not
+  correct those two cases.
+
+## [1.12.0] - 2026-11-07
+
+A minor release. An encrypted store now seals the uniqueness-rule registry (`rules.json`), which
+was the last plaintext file in its data directory, and `Storage.SetEncryption` returns `error` so
+that a failed rewrite of that file reaches the caller. It also fixes a lock-order deadlock in
+`lsm.LSMStorage.GetStats`. No REST, GraphQL, CLI or snapshot-format change; `rules.json` gains a
+version 2 that only an encrypted store writes. Within the 1.x promise in
+`docs/STABILITY_POLICY.md`, which does not cover the Go packages.
+
 ### Security
 - **An encrypted store seals `rules.json`.** The uniqueness-rule registry was written in plaintext,
   so rule names, labels and property keys were readable on disk and in a backup. An encrypted
@@ -956,7 +1338,8 @@ Low backlog from the 2026-06-10 security re-audit (#371), across Waves 1–3.
 - 100x concurrency improvement
 - 650x faster LSM read performance
 
-[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.11.1...HEAD
+[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/dd0wney/graphdb/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/dd0wney/graphdb/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/dd0wney/graphdb/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/dd0wney/graphdb/compare/v1.9.0...v1.10.0

@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -78,7 +79,7 @@ func (p *Parser) parseReturn() (*ReturnClause, error) {
 	if p.peek().Type == TokenGroup {
 		p.advance() // consume GROUP
 		if p.peek().Type != TokenOrderBy {
-			return nil, fmt.Errorf("expected BY after GROUP")
+			return nil, syntaxErrorAt(p.peek(), "expected BY after GROUP")
 		}
 		p.advance() // consume BY
 
@@ -103,7 +104,7 @@ func (p *Parser) parseReturn() (*ReturnClause, error) {
 	if p.peek().Type == TokenOrder {
 		p.advance() // consume ORDER
 		if p.peek().Type != TokenOrderBy {
-			return nil, fmt.Errorf("expected BY after ORDER")
+			return nil, syntaxErrorAt(p.peek(), "expected BY after ORDER")
 		}
 		p.advance() // consume BY
 
@@ -156,7 +157,7 @@ func checkGroupedOrderBy(rc *ReturnClause) error {
 		if ob.Expression == nil || groupedOrderColumn(rc, ob.Expression) != "" {
 			continue
 		}
-		return fmt.Errorf("ORDER BY %s after aggregation must name a RETURN column or a grouping key", orderByColKey(ob.Expression))
+		return fmt.Errorf("ORDER BY %s after aggregation must name a RETURN column or a grouping key", exprColumnName(ob.Expression))
 	}
 	return nil
 }
@@ -165,7 +166,7 @@ func checkGroupedOrderBy(rc *ReturnClause) error {
 // grouped rows by: a column of that name, or the column of the grouping key
 // written with the same expression.
 func groupedOrderColumn(rc *ReturnClause, expr *PropertyExpression) string {
-	name := orderByColKey(expr)
+	name := exprColumnName(expr)
 	for _, item := range rc.Items {
 		if buildColumnName(item) == name {
 			return name
@@ -345,7 +346,9 @@ func (p *Parser) parseSet() (*SetClause, error) {
 			Property: propToken.Value,
 		}
 		// If the expression is a simple literal, store in Value for backward compat
-		if lit, ok := expr.(*LiteralExpression); ok {
+		// A list that holds a parameter stays an expression: the value is the
+		// binding of the row, known only at run time.
+		if lit, ok := expr.(*LiteralExpression); ok && !containsParameterRef(lit.Value) {
 			assignment.Value = lit.Value
 		} else {
 			assignment.ValueExpr = expr
@@ -423,7 +426,7 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 
 	if _, err := p.expect(TokenRightParen); err != nil {
-		return nil, fmt.Errorf("expected ) after function arguments")
+		return nil, syntaxErrorAt(p.peek(), "expected ) after function arguments")
 	}
 
 	return &FunctionCallExpression{
@@ -456,8 +459,31 @@ func (p *Parser) parseWith() (*WithClause, error) {
 		p.advance() // consume comma
 	}
 
+	// SKIP, then LIMIT. They belong to this WITH. Left unread they would start
+	// the next segment, where only RETURN looks at them.
+	if p.peek().Type == TokenSkip {
+		skip, err := p.parseSkipLimitValue("SKIP")
+		if err != nil {
+			return nil, err
+		}
+		withClause.Skip = &skip
+	}
+	if p.peek().Type == TokenLimit {
+		limit, err := p.parseSkipLimitValue("LIMIT")
+		if err != nil {
+			return nil, err
+		}
+		withClause.Limit = &limit
+	}
+
 	// Optional WHERE after WITH
 	if p.peek().Type == TokenWhere {
+		// openCypher writes WHERE after SKIP and LIMIT in a WITH. Whether it
+		// filters before or after them is not confirmed from a local source,
+		// and a wrong guess changes which rows a following write reaches.
+		if withClause.Skip != nil || withClause.Limit != nil {
+			return nil, syntaxErrorAt(p.peek(), "WHERE with SKIP or LIMIT after WITH is not supported yet: split the query with a second WITH")
+		}
 		where, err := p.parseWhere()
 		if err != nil {
 			return nil, err
@@ -466,6 +492,20 @@ func (p *Parser) parseWith() (*WithClause, error) {
 	}
 
 	return withClause, nil
+}
+
+// parseSkipLimitValue consumes the SKIP or LIMIT keyword and its number.
+func (p *Parser) parseSkipLimitValue(name string) (int, error) {
+	p.advance() // consume the keyword
+	tok, err := p.expect(TokenNumber)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(tok.Value)
+	if err != nil {
+		return 0, syntaxErrorAt(tok, "invalid %s value: %s", name, tok.Value)
+	}
+	return n, nil
 }
 
 // parseMerge parses a MERGE clause with optional ON CREATE SET / ON MATCH SET
@@ -504,7 +544,7 @@ func (p *Parser) parseMerge() (*MergeClause, error) {
 			merge.OnMatch = setClause
 
 		default:
-			return nil, fmt.Errorf("expected CREATE or MATCH after ON, got %s", next.Type)
+			return nil, syntaxErrorAt(next, "expected CREATE or MATCH after ON, got %s", describeToken(next))
 		}
 	}
 
@@ -517,26 +557,24 @@ func (p *Parser) parseUnwind() (*UnwindClause, error) {
 		return nil, err
 	}
 
-	expr, err := p.parsePrimaryExpression()
+	// Any expression: a property, a list literal, a parameter or a function
+	// call. AS is a keyword token, so the expression parser stops before it.
+	expr, err := p.parseExpression()
 	if err != nil {
 		return nil, err
 	}
-	propExpr, ok := expr.(*PropertyExpression)
-	if !ok {
-		return nil, fmt.Errorf("UNWIND expression must be a property reference")
-	}
 
 	if _, err := p.expect(TokenAs); err != nil {
-		return nil, fmt.Errorf("expected AS after UNWIND expression")
+		return nil, syntaxErrorAt(p.peek(), "expected AS after UNWIND expression")
 	}
 
 	aliasToken, err := p.expect(TokenIdentifier)
 	if err != nil {
-		return nil, fmt.Errorf("expected alias after UNWIND ... AS")
+		return nil, syntaxErrorAt(p.peek(), "expected alias after UNWIND ... AS")
 	}
 
 	return &UnwindClause{
-		Expression: propExpr,
+		Expression: expr,
 		Alias:      aliasToken.Value,
 	}, nil
 }

@@ -27,8 +27,13 @@ func (fs *FilterStep) Execute(ctx *ExecutionContext) error {
 		}
 
 		// Evaluate expression with this binding
-		match, err := fs.where.Expression.Eval(binding.bindings)
+		match, err := evalPredicate(fs.where.Expression, binding.bindings)
 		if err != nil {
+			// A refusal stops the query in each mode: the lenient drop
+			// would turn an arithmetic error into an empty result.
+			if isRefusal(err) {
+				return err
+			}
 			if fs.strictMode {
 				return fmt.Errorf("filter evaluation failed at row %d: %w", i, err)
 			}
@@ -79,6 +84,11 @@ func convertToStorageValue(val any) storage.Value {
 // ExecuteWithContext instead of ExecuteWithParams[Context]); previously it was
 // %v-stringified and the literal "&{name}" was persisted — silent corruption.
 func convertCreateProperty(val any) (storage.Value, error) {
+	// A caller must calculate a row expression first (resolveRowProps).
+	// Stored through the default case below, it would become a garbage value.
+	if _, ok := val.(*RowExprRef); ok {
+		return storage.Value{}, fmt.Errorf("unresolved row expression in a pattern property map")
+	}
 	if ref, ok := val.(*ParameterRef); ok {
 		return storage.Value{}, fmt.Errorf("unresolved query parameter $%s: parameterized queries must run via ExecuteWithParams", ref.Name)
 	}
@@ -92,51 +102,65 @@ type IndexLookupStep struct {
 	value       storage.Value // The value to lookup
 	variable    string        // Variable name to bind results to
 	labels      []string      // Optional label filters to apply
+
+	// shape is the MATCH clause this step stands in for, laid out inside the
+	// step so that building it costs the step's own allocation and no other.
+	// newIndexLookupStep fills it. A step made by a struct literal has none,
+	// and Execute builds a local one.
+	shape indexMatchShape
 }
 
+// indexMatchShape holds a one-node MatchClause and the pointers that join it.
+type indexMatchShape struct {
+	node     NodePattern
+	nodes    [1]*NodePattern
+	pattern  Pattern
+	patterns [1]*Pattern
+	clause   MatchClause
+}
+
+func (sh *indexMatchShape) fill(variable string, labels []string) *MatchClause {
+	sh.node = NodePattern{Variable: variable, Labels: labels}
+	sh.nodes[0] = &sh.node
+	sh.pattern = Pattern{Nodes: sh.nodes[:]}
+	sh.patterns[0] = &sh.pattern
+	sh.clause = MatchClause{Patterns: sh.patterns[:]}
+	return &sh.clause
+}
+
+func newIndexLookupStep(propertyKey string, value storage.Value, variable string, labels []string) *IndexLookupStep {
+	ils := &IndexLookupStep{propertyKey: propertyKey, value: value, variable: variable, labels: labels}
+	ils.shape.fill(variable, labels)
+	return ils
+}
+
+// Execute gives the rows that the MatchStep it stands in for gives. It runs
+// that step's own code with the index as the source of candidates, so a row
+// that enters keeps its bindings (a WITH segment's variables and the "$name"
+// parameters), a variable the row already binds must be the same node, and no
+// input row gives no output row. The first version built its rows from the
+// index alone and dropped all of that.
 func (ils *IndexLookupStep) Execute(ctx *ExecutionContext) error {
-	// Use index for O(1) lookup, scoped to caller's tenant.
-	// Audit A6c-query (2026-05-08).
+	clause := &ils.shape.clause
+	if clause.Patterns == nil {
+		// Not built by newIndexLookupStep. Build on this call's own copy,
+		// because a step in a cached plan may run on several goroutines.
+		var local indexMatchShape
+		clause = local.fill(ils.variable, ils.labels)
+	}
+	match := MatchStep{match: clause, index: ils}
+	return match.Execute(ctx)
+}
+
+// lookup asks the index for the nodes with the value, scoped to the caller's
+// tenant like the scan it replaces. Audit A6c-query (2026-05-08).
+func (ils *IndexLookupStep) lookup(ctx *ExecutionContext) ([]*storage.Node, error) {
 	nodes, err := ctx.graph.FindNodesByPropertyIndexedForTenant(ils.propertyKey, ils.value, ctx.tenantID)
 	if err != nil {
 		// Index lookup failed, this shouldn't happen if optimizer did its job
-		return fmt.Errorf("index lookup failed: %w", err)
+		return nil, fmt.Errorf("index lookup failed: %w", err)
 	}
-
-	newResults := make([]*BindingSet, 0, len(nodes))
-
-	for _, node := range nodes {
-		// Apply label filter if specified
-		if len(ils.labels) > 0 {
-			hasAllLabels := true
-			for _, requiredLabel := range ils.labels {
-				found := false
-				for _, nodeLabel := range node.Labels {
-					if nodeLabel == requiredLabel {
-						found = true
-						break
-					}
-				}
-				if !found {
-					hasAllLabels = false
-					break
-				}
-			}
-			if !hasAllLabels {
-				continue
-			}
-		}
-
-		// Create binding for this node
-		newBinding := &BindingSet{bindings: make(map[string]any)}
-		if ils.variable != "" {
-			newBinding.bindings[ils.variable] = node
-		}
-		newResults = append(newResults, newBinding)
-	}
-
-	ctx.results = newResults
-	return nil
+	return nodes, nil
 }
 
 // CreateStep executes a CREATE clause
@@ -163,6 +187,12 @@ func (cs *CreateStep) Execute(ctx *ExecutionContext) error {
 // already binds is reused, never created again; the new nodes and the new
 // relationship are bound into the row so later clauses see them.
 func (cs *CreateStep) createPattern(ctx *ExecutionContext, pattern *Pattern, row *BindingSet) error {
+	// Calculate the row expressions of the maps before any write, so a refused
+	// expression leaves no node behind.
+	pattern, err := patternWithRowProps(pattern, row)
+	if err != nil {
+		return err
+	}
 	// Refuse before creating anything, so a refused pattern leaves no node
 	// behind.
 	if err := cs.checkPattern(pattern, row); err != nil {
@@ -484,7 +514,7 @@ func newDeleteTargets() *deleteTargets {
 func (dt *deleteTargets) add(binding *BindingSet, variable string) error {
 	obj, ok := binding.bindings[variable]
 	if !ok {
-		return fmt.Errorf("DELETE %s: variable is not defined by the query", variable)
+		return refusef("DELETE %s: variable is not defined by the query", variable)
 	}
 
 	switch v := obj.(type) {
@@ -516,15 +546,22 @@ type MergeStep struct {
 // Execute decides match-or-create for each row on its own, from that row's
 // bindings, in row order, so a later row sees what an earlier row created.
 //
-// A pattern that uses none of the row's variables gets the same answer for
-// every row: the first row matches or creates, and every later row matches
+// A pattern that uses none of the row's variables, and holds no row
+// expression, gets the same answer for every row: the first row matches or creates, and every later row matches
 // that result. Deciding it once keeps the openCypher outcome (ON CREATE for
 // the first row, ON MATCH after) without a full scan for every row.
 func (ms *MergeStep) Execute(ctx *ExecutionContext) error {
+	// Before the first write: a null key in the last row of a batch must not
+	// leave the earlier rows written.
+	if err := refuseNullMergeValues(ms.merge.Pattern, ctx.results); err != nil {
+		return err
+	}
 	matchStep := &MatchStep{match: &MatchClause{Patterns: []*Pattern{ms.merge.Pattern}}}
 	createStep := &CreateStep{create: &CreateClause{Patterns: []*Pattern{ms.merge.Pattern}}, allowUndirected: true}
 	vars := patternVariables(ms.merge.Pattern)
-	unbound := len(ctx.results) > 0 && !bindsAny(ctx.results[0], vars)
+	// A row expression in a property map reads the row, so the answer differs
+	// for each row even when no pattern variable is bound.
+	unbound := len(ctx.results) > 0 && !bindsAny(ctx.results[0], vars) && !patternHasRowExpr(ms.merge.Pattern)
 
 	var decided []*BindingSet // pattern bindings of the first row, when unbound
 	out := make([]*BindingSet, 0, len(ctx.results))
@@ -657,27 +694,23 @@ func (us *UnwindStep) Execute(ctx *ExecutionContext) error {
 	newResults := make([]*BindingSet, 0)
 
 	for _, binding := range ctx.results {
-		// Extract the value to unwind
-		var val any
-		expr := us.unwind.Expression
-		if expr.Property == "" {
-			// Variable reference without property — get the raw binding value
-			val = binding.bindings[expr.Variable]
-		} else {
-			val = extractValue(expr, binding.bindings)
+		// evalOperand returns only a refusal as an error, such as an
+		// arithmetic error, and reads a parameter from the row's "$name"
+		// binding. A bare variable gives its raw binding value.
+		val, err := evalOperand(us.unwind.Expression, binding.bindings)
+		if err != nil {
+			return err
 		}
 		if val == nil {
 			continue // Skip nil values
 		}
 
-		// Convert to list
-		var items []any
-		switch v := val.(type) {
-		case []any:
-			items = v
-		default:
-			// Non-list values treated as single-element list
-			items = []any{v}
+		// asList is the list rule equality and IN use: a stored array reads
+		// back as a typed slice, and it is a list too. A value that is not a
+		// list is one element.
+		items, ok := asList(val)
+		if !ok {
+			items = []any{val}
 		}
 
 		// Create one new binding per element
@@ -726,8 +759,11 @@ func (oms *OptionalMatchStep) Execute(ctx *ExecutionContext) error {
 		if oms.where != nil && len(matches) > 0 {
 			filtered := make([]*BindingSet, 0)
 			for _, r := range matches {
-				match, err := oms.where.Expression.Eval(r.bindings)
+				match, err := evalPredicate(oms.where.Expression, r.bindings)
 				if err != nil {
+					if isRefusal(err) {
+						return err
+					}
 					continue
 				}
 				if match {
