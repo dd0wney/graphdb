@@ -64,6 +64,17 @@ out of it). Built with go1.27 it typechecks the whole module, so all eleven CI
 linters run locally, govet and staticcheck included. See
 `docs/internals/design/GATE0_GO127_RESULTS_2026-09-03.md`.
 
+**The ceiling bites too: on go1.27.4 the `go run …@v2.13.2` line above fails
+(checked 2026-11-30).** Every package reports `typecheck` errors with `export
+data version 5 is greater than maximum supported` before any analyser runs,
+while `go vet` passes on the same package — the tool cannot read the newer
+toolchain's export data. That is an environment error, not a result about the
+code, and it is not what CI sees (CI runs v2.13.2 under Go 1.27.0). Locally,
+use a golangci-lint built with the local Go — v2.15.0 built with go1.27.4
+lints the module and passes `make lint-local-selftest` — and say which version
+ran. CI stays the exact gate. Do not download a toolchain to make v2.13.2 work
+without asking.
+
 `make lint-local` still runs nine of the eleven: `scripts/lint-local.sh`
 generates a config from `.golangci.yml` with govet and staticcheck removed from
 the `linters.enable` block, a leftover from when a build-Go-vs-target-Go gap
