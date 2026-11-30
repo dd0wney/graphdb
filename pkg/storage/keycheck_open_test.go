@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dd0wney/graphdb/pkg/encryption"
 	"github.com/dd0wney/graphdb/pkg/vfs"
 )
 
@@ -228,5 +229,45 @@ func TestKeyCheck_FailedWriteFailsOpen(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "keycheck.json") {
 		t.Errorf("error %q does not name keycheck.json", err)
+	}
+}
+
+func TestKeyCheck_EphemeralStoreWritesNoKeyCheck(t *testing.T) {
+	dir := t.TempDir()
+	cfg := encryptedRulesConfig(dir, testEncryptionEngine(t))
+	cfg.Ephemeral = true
+	gs, err := NewGraphStorageWithConfig(cfg)
+	if err != nil {
+		t.Fatalf("open ephemeral: %v", err)
+	}
+	if err := gs.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "keycheck.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("keycheck.json after an Ephemeral open: stat err = %v, want not-exist", err)
+	}
+}
+
+func TestKeyCheck_BulkImportModeChecksAndWrites(t *testing.T) {
+	dir := t.TempDir()
+	bulk := func(engine *encryption.Engine) StorageConfig {
+		cfg := encryptedRulesConfig(dir, engine)
+		cfg.BulkImportMode = true
+		return cfg
+	}
+	e1 := testEncryptionEngine(t)
+	gs, err := NewGraphStorageWithConfig(bulk(e1))
+	if err != nil {
+		t.Fatalf("first bulk open: %v", err)
+	}
+	if err := gs.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := verifyKeyCheck(readKeyCheckFile(t, dir), e1); err != nil {
+		t.Fatalf("keycheck.json after a BulkImportMode open does not verify: %v", err)
+	}
+	_, err = NewGraphStorageWithConfig(bulk(otherEncryptionEngine(t, "w")))
+	if !errors.Is(err, ErrEncryptionKeyMismatch) {
+		t.Errorf("BulkImportMode open with a wrong key: err = %v, want ErrEncryptionKeyMismatch", err)
 	}
 }

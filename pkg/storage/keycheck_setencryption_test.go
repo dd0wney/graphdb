@@ -291,3 +291,37 @@ func TestSetEncryption_DoubleFailureReportsRestoredRulesAsOldKey(t *testing.T) {
 		}
 	}
 }
+
+// The rules.json rewrite can fail at the directory sync after its rename. The
+// file is then under the new key while keycheck.json is under the old one, so
+// SetEncryption must put rules.json back.
+func TestSetEncryption_RulesSyncFailureRestoresRules(t *testing.T) {
+	dir := t.TempDir()
+	e1 := testEncryptionEngine(t)
+	registerAndClose(t, encryptedRulesConfig(dir, e1), sealedTestRule)
+	rulesBefore := readRulesFile(t, dir)
+	keyCheckBefore := readKeyCheckFile(t, dir)
+
+	rfs := vfstest.NewRoles(vfs.Default(), "dirsync", classifyDirAndRules(dir))
+	gs := openWithFS(t, dir, e1, rfs)
+	// Directory opens during SetEncryption: #1 is the rules.json publish.
+	rfs.FailAtKey(vfstest.Key{Role: roleDir, Op: vfstest.OpOpen, Nth: 1})
+	err := gs.SetEncryption(otherEncryptionEngine(t, "n"), &mockKeyProvider{})
+	if !rfs.Fired() {
+		t.Fatal("the injected directory-open failure never fired")
+	}
+	if err == nil {
+		_ = gs.Close()
+		t.Fatal("SetEncryption: want an error, got nil")
+	}
+	if err := gs.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if got := readRulesFile(t, dir); !bytes.Equal(got, rulesBefore) {
+		t.Error("rules.json bytes changed after the failed SetEncryption")
+	}
+	if got := readKeyCheckFile(t, dir); !bytes.Equal(got, keyCheckBefore) {
+		t.Error("keycheck.json bytes changed after the failed SetEncryption")
+	}
+	assertOpensWith(t, dir, e1)
+}

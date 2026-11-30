@@ -513,8 +513,8 @@ func (gs *GraphStorage) loadFromDisk() error {
 // It writes rules.json again in the same call, sealed under the new engine, or
 // as version 1 when engine is nil, so the registry never stays under the old
 // key. It writes keycheck.json the same way (removed for a nil engine). When
-// the keycheck.json write fails, SetEncryption puts the original rules.json
-// bytes back and returns the error, so the engine, both files and memory stay
+// either write fails, SetEncryption puts the original bytes of both files back
+// and returns the error, so the engine, both files and memory stay
 // consistent.
 // The snapshot is not written here. The next snapshot or Close writes it under
 // the new engine (json_snapshot_clean.go).
@@ -541,7 +541,17 @@ func (gs *GraphStorage) SetEncryption(engine encryption.EncryptDecrypter, keyMan
 	wasPlaintext := gs.rulesFileWasPlaintext
 
 	if err := gs.rewriteUniquenessRulesForEngine(engine); err != nil {
-		return fmt.Errorf("set encryption: %w", err)
+		// The rewrite can fail after its rename (the directory sync follows
+		// it), so rules.json may already be under the new key while
+		// keycheck.json is still under the old one.
+		rulesRestoreErr := gs.restoreFileBytes(rulesPath, rulesBefore)
+		if rulesRestoreErr == nil {
+			gs.rulesFileWasPlaintext = wasPlaintext
+			return fmt.Errorf("set encryption: %w", err)
+		}
+		oldEngine, _ := gs.rulesSealState()
+		return fmt.Errorf("set encryption: %w; the restore also failed (rules.json: %v), so rules.json is %s and keycheck.json is %s, and the data directory may refuse both keys",
+			err, rulesRestoreErr, gs.rulesFileState(rulesBefore, nil), gs.keyCheckState(oldEngine, engine))
 	}
 	rulesAfter, err := gs.readFileBytesOrNil(rulesPath)
 	if err != nil {

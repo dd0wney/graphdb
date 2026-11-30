@@ -445,14 +445,14 @@ version field, independent of the snapshot formats and of `rules.json`. The full
 **Open order.** The check runs after the data-directory lock and before the WAL and edge-store
 constructors, so a wrong-key open creates no file. A key that does not decrypt the file gives
 `ErrEncryptionKeyMismatch`. A file that cannot be parsed, or has an unknown version, gives
-`ErrKeyCheckDamaged` and is never rewritten. A file with no engine configured gives
-`ErrEncryptionRequired`. The write runs as the last step of a successful open, after every load,
-the WAL purge and the sealing of `rules.json`. It writes only when a ciphertext artefact proved
+`ErrKeyCheckDamaged`, and an open never rewrites a damaged file. A file with no engine configured gives
+`ErrEncryptionRequired`. The write runs after every load, the WAL purge and the sealing of `rules.json`. It is the last step
+of the open that can fail. It writes only when a ciphertext artefact proved
 the key or no ciphertext artefact exists. A failed write fails the open.
 
 **SetEncryption.** `SetEncryption` rewrites `keycheck.json` under the new engine (or removes it
-for a nil engine) together with `rules.json`. If the second write fails, it restores the original
-bytes of the first file and returns the error. It never re-seals under the old engine.
+for a nil engine) together with `rules.json`. If either write fails, it restores the original
+bytes of both `keycheck.json` and `rules.json` and returns the error. It never re-seals under the old engine.
 
 **Backup.** `graphdb-admin backup` includes `keycheck.json` when it exists, so a restored
 directory still refuses a wrong key.
