@@ -1035,6 +1035,12 @@
       "track": "v1.4",
       "status": "pending",
       "title": "perf(query): a pattern map with a row value, as in UNWIND $items AS item WITH item MERGE (n:L {id: item.id}), uses no property index: each row scans every node of the tenant (match_node.go, GetAllNodesForTenant). 500 items took 235 ms against 1,000 nodes and 717 ms against 4,000 nodes in the review probe of the #765 part 2 change. Look up a row value through the property index when one exists. Acceptance: the batch upsert with an index on L.id reads the index for each row (count the index reads), and the JSON-mmap oracle still holds, seen red first"
+    },
+    {
+      "id": "v1.4-set-encryption-live-store",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "storage: GraphStorage.SetEncryption is unsafe on a store that holds data. (1) WAL entries after the call are sealed under the new key (sealWALPayload uses the engine at write time) while earlier ones stay under the old key, so a crash before the next snapshot leaves a WAL that neither key replays. (2) The snapshot stays under the old key until the next snapshot or Close. (3) No mmap code reads encryptionEngine, so on an mmap store (the default) SetEncryption then Close writes a plaintext snapshot.mmap and the next open with the key refuses the directory. Only tests call it. Design needed: hold writers out across a snapshot rewrite, a WAL boundary, rules.json, keycheck.json and the engine swap, and refuse or convert an mmap store; or refuse SetEncryption on a store that holds data. Acceptance: a crash test after SetEncryption to an unrelated key reopens with that key, seen red first. Found by the builder check of SPEC_encryption_key_check_2026-11-07.md. Read at 0ff4483"
     }
   ],
   "deps": [
