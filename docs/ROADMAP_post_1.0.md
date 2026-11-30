@@ -2,7 +2,10 @@
 
 **Status:** proposal / living planning doc. Sketches the minor-version line from the
 v1.0.0 GA to the next major (v2.0.0).
-**Current release:** `v1.12.1` (2026-11-14, GPG-signed), a patch from `release/v1.12.x`: Cypher
+**Current release:** `v1.13.0` (2026-11-30, GPG-signed): Cypher follows the openCypher rules for
+null, three-valued logic, `ORDER BY`, `UNWIND` and `WITH ... SKIP/LIMIT`, refuses what it cannot
+answer correctly (two Breaking changes), and an encrypted store refuses a wrong key at open.
+`v1.12.1` (2026-11-14) was a patch from `release/v1.12.x`: Cypher
 writes with a property index honour the full `WHERE`, and a parameter has its value in each part of
 a query (advisory GHSA-fjm7-wf5c-2jhh). `v1.12.0` (2026-11-07): an encrypted store seals `rules.json`,
 `Storage.SetEncryption` returns `error`, and a lock-order deadlock in `lsm` `GetStats` is fixed.

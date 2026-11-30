@@ -10,6 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-11-30
+
+A minor release. Most of it is Cypher correctness: graphdb now follows the openCypher rules for
+null, three-valued logic, `ORDER BY`, `UNWIND` and `WITH ... SKIP/LIMIT`, and it refuses a query
+it cannot answer correctly instead of returning a wrong result. **Two changes are marked
+Breaking**: graphdb refuses clauses that it would run in a different order from the text, where it
+used to run them and give a wrong answer. Several other queries that gave null or a wrong value
+now fail with HTTP 400; each is listed under Changed. An encrypted store now refuses a wrong key
+at open through a new `keycheck.json` file (Security). The release also carries the two fixes
+that v1.12.1 backported to `release/v1.12.x` (the property-index `WHERE` and the parameter value
+in each query segment, advisory GHSA-fjm7-wf5c-2jhh). No snapshot or WAL format change.
+
 ### Added
 - **`UNWIND` takes any expression, not only a property reference (#765).** `UNWIND $xs AS x`,
   `UNWIND [1, 2, 3] AS x` and `UNWIND $items AS item RETURN item.id` now work, so a client can send
@@ -1349,7 +1361,8 @@ Low backlog from the 2026-06-10 security re-audit (#371), across Waves 1–3.
 - 100x concurrency improvement
 - 650x faster LSM read performance
 
-[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/dd0wney/graphdb/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/dd0wney/graphdb/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/dd0wney/graphdb/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/dd0wney/graphdb/compare/v1.10.0...v1.11.0
