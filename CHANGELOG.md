@@ -44,6 +44,19 @@ in each query segment, advisory GHSA-fjm7-wf5c-2jhh). No snapshot or WAL format 
   then runs once for each row. A negative number in a map, such as `{id: -1}`, parses now; it was
   a syntax error (coord `graphdb:v1.4-cypher-negative-literal-in-map`).
 
+- **`range(start, end[, step])`.** It returns the integers from `start` to `end`, both included,
+  as openCypher does: `step` is 1 when absent, a negative `step` counts down, and a range that
+  cannot reach `end` is the empty list. A `step` of 0, an argument that is not an integer, and a
+  list of more than 1,000,000 elements are errors. A literal fault is refused before the query
+  runs. A fault that is known only at run time, such as a parameter `$step` of 0, still gives null,
+  because the evaluator discards a function's error; that is a wider change, not made here.
+- **Context-aware algorithm variants, for library callers.** Each is the existing function with a
+  leading `context.Context`; the old function is unchanged and calls it with `context.Background()`.
+  In `pkg/algorithms`: `PageRankForTenantContext`, `ShortestPathForTenantContext`,
+  `KHopNeighboursForTenantContext`, `NodeSimilarityPairForTenantContext`,
+  `PredictLinkScoreForTenantContext`, `DetectCyclesForTenantContext`. In `pkg/vector`:
+  `(*Emeans).TrainContext`. Each returns an error that wraps `ctx.Err()` and no partial result.
+
 ### Changed
 - **Breaking: clauses that graphdb runs in a different order from the text around `UNWIND` are now
   refused.** In one query segment graphdb runs `MATCH`, `OPTIONAL MATCH` and `MERGE` before
@@ -88,105 +101,6 @@ in each query segment, advisory GHSA-fjm7-wf5c-2jhh). No snapshot or WAL format 
   written before it. `WITH` after `RETURN` also parsed, and the query then dropped the `RETURN`.
   `WHERE` after `RETURN` was already refused; only its message changes.
 
-### Security
-- **An encrypted store refuses a wrong key at open, and a backup carries the check.** A new file,
-  `keycheck.json`, holds a random value sealed under the store's engine. An open checks it after
-  the data-directory lock and before any WAL or edge-store file is created. A key that does not
-  decrypt it fails with `ErrEncryptionKeyMismatch`. A file that cannot be parsed fails with
-  `ErrKeyCheckDamaged`, and an open never rewrites a damaged file. A directory with
-  `keycheck.json` opened with no engine fails with `ErrEncryptionRequired`. The file is written
-  after `rules.json` is sealed, as the last step of an open that can fail. `SetEncryption` keeps
-  it in step, and restores the original `keycheck.json` and `rules.json` if either write fails,
-  and `graphdb-admin backup` includes it. Residual risk: a directory last written by an older
-  binary that holds no ciphertext accepts the first key it is given, because nothing on disk
-  records the earlier key.
-- **The development `docker-compose.yml` no longer publishes its ports to the network.** The server
-  (8080), the license server (8082) and Postgres (5432) were published on every network interface.
-  That file sets a public default `JWT_SECRET`, with which anyone who could reach the server could sign
-  their own tokens, and a fixed Postgres password. The ports are now published on `127.0.0.1` only. Set
-  `GRAPHDB_BIND=0.0.0.0` to reach them from other machines on purpose. `docker-compose.prod.yml` and
-  the deployment scripts, which write their own compose file, are unchanged.
-
-### Fixed
-- **The server wrote no snapshot when SIGTERM or SIGINT stopped it.** The signal handler closed
-  graph storage and called `os.Exit`, while `main`, which `Shutdown` had let return, ran a deferred
-  `Close` of its own. The two raced, and the process exited before the snapshot was written: in 10 of
-  10 SIGTERM runs of v1.12.1-era code there was no `snapshot.mmap`, once a 0-byte
-  `snapshot.mmap.tmp`. No acknowledged write was lost, because the WAL was never truncated and each
-  restart replayed it (5 of 5 nodes back in every run). The cost is that a server always stopped by
-  a signal never takes a snapshot: its WAL grows on every restart and every start replays all of it.
-  From v1.4.0 the losing `Close` also logged a false `graph storage did not close cleanly ... storage
-  already closed` error. The code is the same from v1.0.0. Shutdown now has one owner, which drains
-  HTTP, then closes storage once and exits only after `Close` returns. The first stop after the
-  upgrade writes the snapshot and truncates the WAL.
-- **`WITH ... SKIP` and `WITH ... LIMIT` were ignored, and a write after them changed more rows than
-  the query named.** `MATCH (a) WITH a SKIP 1 DETACH DELETE a` deleted every node. openCypher deletes
-  all but one. `MATCH (p:Person) WITH p LIMIT 1 MATCH (q:Person) RETURN q.id` gave 1 row, and
-  openCypher gives one row for each `Person` (6 in the test store). The parser read `SKIP` and
-  `LIMIT` after a `WITH` as the first token of the next query part, and only `RETURN` reads them.
-  Each release from v0.4.0, where the parser first read `WITH`, has the defect. `SKIP`, then `LIMIT`, now apply
-  to the rows that the `WITH` projects, after aggregation. The same defect had a second form: a
-  `SKIP` or `LIMIT` written before `RETURN`, or in a query part with no `RETURN`, limited nothing,
-  so `MATCH (p:Person) LIMIT 1 DETACH DELETE p` deleted every node. openCypher does not accept that
-  query. A `SKIP` or `LIMIT` that does not follow `RETURN` is now refused, because only `RETURN` or
-  the `WITH` before it can own one. A `WITH` that has
-  `SKIP` or `LIMIT` and also a `WHERE` is refused: "WHERE with SKIP or LIMIT after WITH is not
-  supported yet: split the query with a second WITH". openCypher writes `WHERE` after `SKIP` and
-  `LIMIT`, and the order in which they filter is not yet confirmed from a local source, so a
-  refusal is safer than a guess. The value of `SKIP` and `LIMIT` after `WITH` is a number, and `LIMIT 0` keeps no rows. (Under `RETURN`, `LIMIT 0` still keeps every row; coord `graphdb:v1.4-cypher-return-limit-zero`.)
-  A user who ran `SKIP` or `LIMIT` before a write, after `WITH` or not, must check what that write
-  changed. `ORDER BY` after `WITH` is still refused
-  (coord `graphdb:v1.4-cypher-with-order-by`).
-- **The `linux/arm64` Docker image held `amd64` binaries.** Both image workflows build
-  `linux/amd64` and `linux/arm64`, but each `go build` in the `Dockerfile` set `GOARCH=amd64`, so the
-  arm64 image put amd64 binaries on an arm64 base. Nobody ran the published arm64 image to confirm
-  the failure; the `Dockerfile` decides it. The builder stage now runs on the build host
-  (`--platform=$BUILDPLATFORM`) and compiles for `$TARGETOS`/`$TARGETARCH`.
-- **A write query that used a property index ignored every other condition of its `WHERE`.**
-  With an index on `pid`, `MATCH (p:T) WHERE p.pid = 1 AND p.k > 5 DELETE p` deleted a node whose
-  `k` is 1, although the `WHERE` is false for it. The index took the row, the `DELETE` ran on it,
-  and the `WHERE` ran after the `DELETE`. `SET`, `REMOVE`, `DETACH DELETE`, `CREATE` and `MERGE`
-  after such a `MATCH` wrote in the same way. A write that changed the property that the `WHERE`
-  reads, for example `SET p.k = 9` with `p.k = 1`, answered `affected` 0 for a row that it changed.
-  With no index on the property, each of these queries was correct. A read query returned the right
-  rows. The cause is in the shape of `applyFilterPushdown`, which put the filter after the first
-  `MatchStep` and, once the index had replaced that step, at the end of the plan. That code is the
-  same in each release from v1.0.0 to v1.12.0, so each of them has the defect.
-  The filter now stays directly after the step that reads the nodes, and `Optimize` checks this on
-  every plan and runs the unoptimised plan if a pass breaks it. A user who ran such queries must
-  check each `SET`, `REMOVE`, `DELETE`, `CREATE` or `MERGE` query that has a `WHERE` with an equality
-  on an indexed property and one more condition. Look for nodes that were deleted or changed, and
-  for nodes or relationships that were created, when the other condition was false.
-
-  The same index path had a second defect. With a property index, a `MATCH` after a `WITH` lost
-  the rows of the `WITH`, and a parameter in another condition of the `WHERE` read as null. A write
-  therefore ran when the first part of the query matched nothing, and a read returned no rows.
-  For example, `MATCH (a:Nope) WITH a MATCH (p:T) WHERE p.pid = 1 DELETE p` deleted every node
-  with `pid` 1 although no `:Nope` node exists, and `MATCH (p:T) WHERE p.pid = 1 AND p.k > $one
-  SET p.x = 1` wrote nothing and `... RETURN p.pid` returned no rows, although the node matched.
-  A variable that the `WITH` had bound was also not kept to the same node. With no index, both
-  queries were correct. The same releases, v1.0.0 to v1.12.0, have this defect. The index now only
-  supplies the candidate nodes, and the code of `MatchStep` binds them to each input row. A user
-  must also check each query that has an indexed equality and follows a `WITH`, or has a `$name`
-  parameter in the same `WHERE`, whether it reads or writes.
-- **A bare boolean in a predicate position now works.** `WHERE p.b`, `WITH p.b AS b WHERE b`,
-  `OPTIONAL MATCH ... WHERE q.b` and `CASE WHEN p.b THEN ...` returned no rows (or null) because
-  `Eval` of a property was always an error and the lenient filter dropped each row. One function,
-  `evalPredicate`, now decides each of these places, and only true selects.
-- **`NOT` of a function or `CASE` that gives null is now null.** `WHERE NOT toBoolean(p.s)` kept
-  the row where `toBoolean` gave null, because the operand fell through to a two-valued `Eval`.
-  The row is now removed, as openCypher requires.
-- **An `ORDER BY` expression is now evaluated and sorts, where it was ignored.** `ORDER BY
-  p.age + 1`, `-p.age`, `toUpper(p.name)` and `CASE ... END` returned the rows in match order with
-  no error, and `ORDER BY p.age / 0` did not refuse. The expression is now evaluated once for each
-  row, over the variables of the row and the aliases of `RETURN` (an alias wins over a variable of
-  the same name), and it sorts with `ASC`, `DESC` and further sort items. The value never reaches
-  the result. An arithmetic or type error in the expression stops the query with a 400. Two forms
-  cannot sort and are refused as not supported: an `ORDER BY` expression after an aggregate, and an
-  `ORDER BY` expression with `RETURN DISTINCT`. Order by a returned column or alias in those
-  queries. `WITH ... ORDER BY` is not valid syntax here, as before.
-
-### Changed
 - **The column name of a bare variable has no trailing dot.** A result column that names a
   variable with no property was `n.`, with a dot after the variable. It is now the variable
   alone, in `columns` and as the key of each row, in `POST /query` and in the Go API.
@@ -322,21 +236,85 @@ in each query segment, advisory GHSA-fjm7-wf5c-2jhh). No snapshot or WAL format 
   removes the property `x` when the comparison is null, as `SET n.x = null` does; before, it stored
   `true` or `false`.
 
-### Added
-- **`range(start, end[, step])`.** It returns the integers from `start` to `end`, both included,
-  as openCypher does: `step` is 1 when absent, a negative `step` counts down, and a range that
-  cannot reach `end` is the empty list. A `step` of 0, an argument that is not an integer, and a
-  list of more than 1,000,000 elements are errors. A literal fault is refused before the query
-  runs. A fault that is known only at run time, such as a parameter `$step` of 0, still gives null,
-  because the evaluator discards a function's error; that is a wider change, not made here.
-- **Context-aware algorithm variants, for library callers.** Each is the existing function with a
-  leading `context.Context`; the old function is unchanged and calls it with `context.Background()`.
-  In `pkg/algorithms`: `PageRankForTenantContext`, `ShortestPathForTenantContext`,
-  `KHopNeighboursForTenantContext`, `NodeSimilarityPairForTenantContext`,
-  `PredictLinkScoreForTenantContext`, `DetectCyclesForTenantContext`. In `pkg/vector`:
-  `(*Emeans).TrainContext`. Each returns an error that wraps `ctx.Err()` and no partial result.
-
 ### Fixed
+- **The server wrote no snapshot when SIGTERM or SIGINT stopped it.** The signal handler closed
+  graph storage and called `os.Exit`, while `main`, which `Shutdown` had let return, ran a deferred
+  `Close` of its own. The two raced, and the process exited before the snapshot was written: in 10 of
+  10 SIGTERM runs of v1.12.1-era code there was no `snapshot.mmap`, once a 0-byte
+  `snapshot.mmap.tmp`. No acknowledged write was lost, because the WAL was never truncated and each
+  restart replayed it (5 of 5 nodes back in every run). The cost is that a server always stopped by
+  a signal never takes a snapshot: its WAL grows on every restart and every start replays all of it.
+  From v1.4.0 the losing `Close` also logged a false `graph storage did not close cleanly ... storage
+  already closed` error. The code is the same from v1.0.0. Shutdown now has one owner, which drains
+  HTTP, then closes storage once and exits only after `Close` returns. The first stop after the
+  upgrade writes the snapshot and truncates the WAL.
+- **`WITH ... SKIP` and `WITH ... LIMIT` were ignored, and a write after them changed more rows than
+  the query named.** `MATCH (a) WITH a SKIP 1 DETACH DELETE a` deleted every node. openCypher deletes
+  all but one. `MATCH (p:Person) WITH p LIMIT 1 MATCH (q:Person) RETURN q.id` gave 1 row, and
+  openCypher gives one row for each `Person` (6 in the test store). The parser read `SKIP` and
+  `LIMIT` after a `WITH` as the first token of the next query part, and only `RETURN` reads them.
+  Each release from v0.4.0, where the parser first read `WITH`, has the defect. `SKIP`, then `LIMIT`, now apply
+  to the rows that the `WITH` projects, after aggregation. The same defect had a second form: a
+  `SKIP` or `LIMIT` written before `RETURN`, or in a query part with no `RETURN`, limited nothing,
+  so `MATCH (p:Person) LIMIT 1 DETACH DELETE p` deleted every node. openCypher does not accept that
+  query. A `SKIP` or `LIMIT` that does not follow `RETURN` is now refused, because only `RETURN` or
+  the `WITH` before it can own one. A `WITH` that has
+  `SKIP` or `LIMIT` and also a `WHERE` is refused: "WHERE with SKIP or LIMIT after WITH is not
+  supported yet: split the query with a second WITH". openCypher writes `WHERE` after `SKIP` and
+  `LIMIT`, and the order in which they filter is not yet confirmed from a local source, so a
+  refusal is safer than a guess. The value of `SKIP` and `LIMIT` after `WITH` is a number, and `LIMIT 0` keeps no rows. (Under `RETURN`, `LIMIT 0` still keeps every row; coord `graphdb:v1.4-cypher-return-limit-zero`.)
+  A user who ran `SKIP` or `LIMIT` before a write, after `WITH` or not, must check what that write
+  changed. `ORDER BY` after `WITH` is still refused
+  (coord `graphdb:v1.4-cypher-with-order-by`).
+- **The `linux/arm64` Docker image held `amd64` binaries.** Both image workflows build
+  `linux/amd64` and `linux/arm64`, but each `go build` in the `Dockerfile` set `GOARCH=amd64`, so the
+  arm64 image put amd64 binaries on an arm64 base. Nobody ran the published arm64 image to confirm
+  the failure; the `Dockerfile` decides it. The builder stage now runs on the build host
+  (`--platform=$BUILDPLATFORM`) and compiles for `$TARGETOS`/`$TARGETARCH`.
+- **A write query that used a property index ignored every other condition of its `WHERE`.**
+  With an index on `pid`, `MATCH (p:T) WHERE p.pid = 1 AND p.k > 5 DELETE p` deleted a node whose
+  `k` is 1, although the `WHERE` is false for it. The index took the row, the `DELETE` ran on it,
+  and the `WHERE` ran after the `DELETE`. `SET`, `REMOVE`, `DETACH DELETE`, `CREATE` and `MERGE`
+  after such a `MATCH` wrote in the same way. A write that changed the property that the `WHERE`
+  reads, for example `SET p.k = 9` with `p.k = 1`, answered `affected` 0 for a row that it changed.
+  With no index on the property, each of these queries was correct. A read query returned the right
+  rows. The cause is in the shape of `applyFilterPushdown`, which put the filter after the first
+  `MatchStep` and, once the index had replaced that step, at the end of the plan. That code is the
+  same in each release from v1.0.0 to v1.12.0, so each of them has the defect.
+  The filter now stays directly after the step that reads the nodes, and `Optimize` checks this on
+  every plan and runs the unoptimised plan if a pass breaks it. A user who ran such queries must
+  check each `SET`, `REMOVE`, `DELETE`, `CREATE` or `MERGE` query that has a `WHERE` with an equality
+  on an indexed property and one more condition. Look for nodes that were deleted or changed, and
+  for nodes or relationships that were created, when the other condition was false.
+
+  The same index path had a second defect. With a property index, a `MATCH` after a `WITH` lost
+  the rows of the `WITH`, and a parameter in another condition of the `WHERE` read as null. A write
+  therefore ran when the first part of the query matched nothing, and a read returned no rows.
+  For example, `MATCH (a:Nope) WITH a MATCH (p:T) WHERE p.pid = 1 DELETE p` deleted every node
+  with `pid` 1 although no `:Nope` node exists, and `MATCH (p:T) WHERE p.pid = 1 AND p.k > $one
+  SET p.x = 1` wrote nothing and `... RETURN p.pid` returned no rows, although the node matched.
+  A variable that the `WITH` had bound was also not kept to the same node. With no index, both
+  queries were correct. The same releases, v1.0.0 to v1.12.0, have this defect. The index now only
+  supplies the candidate nodes, and the code of `MatchStep` binds them to each input row. A user
+  must also check each query that has an indexed equality and follows a `WITH`, or has a `$name`
+  parameter in the same `WHERE`, whether it reads or writes.
+- **A bare boolean in a predicate position now works.** `WHERE p.b`, `WITH p.b AS b WHERE b`,
+  `OPTIONAL MATCH ... WHERE q.b` and `CASE WHEN p.b THEN ...` returned no rows (or null) because
+  `Eval` of a property was always an error and the lenient filter dropped each row. One function,
+  `evalPredicate`, now decides each of these places, and only true selects.
+- **`NOT` of a function or `CASE` that gives null is now null.** `WHERE NOT toBoolean(p.s)` kept
+  the row where `toBoolean` gave null, because the operand fell through to a two-valued `Eval`.
+  The row is now removed, as openCypher requires.
+- **An `ORDER BY` expression is now evaluated and sorts, where it was ignored.** `ORDER BY
+  p.age + 1`, `-p.age`, `toUpper(p.name)` and `CASE ... END` returned the rows in match order with
+  no error, and `ORDER BY p.age / 0` did not refuse. The expression is now evaluated once for each
+  row, over the variables of the row and the aliases of `RETURN` (an alias wins over a variable of
+  the same name), and it sorts with `ASC`, `DESC` and further sort items. The value never reaches
+  the result. An arithmetic or type error in the expression stops the query with a 400. Two forms
+  cannot sort and are refused as not supported: an `ORDER BY` expression after an aggregate, and an
+  `ORDER BY` expression with `RETURN DISTINCT`. Order by a returned column or alias in those
+  queries. `WITH ... ORDER BY` is not valid syntax here, as before.
+
 - **A response that JSON cannot encode answers 500, not 200.** A value such as an infinite float
   made the encoder fail after the status line went out, so the client got status 200 with an empty
   or cut body. The server now encodes first and answers 500 with a JSON message that tells the
@@ -385,6 +363,25 @@ in each query segment, advisory GHSA-fjm7-wf5c-2jhh). No snapshot or WAL format 
   with a context call once every 1024 nodes. `algo.pageRank` has no cap on `maxIterations`, by a
   decision of the owner, and the query timeout is the control.
   A cancelled `(*vector.Emeans).TrainContext` leaves the model as it was before the call.
+
+### Security
+- **An encrypted store refuses a wrong key at open, and a backup carries the check.** A new file,
+  `keycheck.json`, holds a random value sealed under the store's engine. An open checks it after
+  the data-directory lock and before any WAL or edge-store file is created. A key that does not
+  decrypt it fails with `ErrEncryptionKeyMismatch`. A file that cannot be parsed fails with
+  `ErrKeyCheckDamaged`, and an open never rewrites a damaged file. A directory with
+  `keycheck.json` opened with no engine fails with `ErrEncryptionRequired`. The file is written
+  after `rules.json` is sealed, as the last step of an open that can fail. `SetEncryption` keeps
+  it in step, and restores the original `keycheck.json` and `rules.json` if either write fails,
+  and `graphdb-admin backup` includes it. Residual risk: a directory last written by an older
+  binary that holds no ciphertext accepts the first key it is given, because nothing on disk
+  records the earlier key.
+- **The development `docker-compose.yml` no longer publishes its ports to the network.** The server
+  (8080), the license server (8082) and Postgres (5432) were published on every network interface.
+  That file sets a public default `JWT_SECRET`, with which anyone who could reach the server could sign
+  their own tokens, and a fixed Postgres password. The ports are now published on `127.0.0.1` only. Set
+  `GRAPHDB_BIND=0.0.0.0` to reach them from other machines on purpose. `docker-compose.prod.yml` and
+  the deployment scripts, which write their own compose file, are unchanged.
 
 ## [1.12.1] - 2026-11-14
 
