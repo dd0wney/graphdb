@@ -6,14 +6,21 @@ import "fmt"
 // Returns a float64 score (e.g., cosine similarity in [-1, 1]).
 type VectorSimilarityFunc func(a, b []float32) (float64, error)
 
-// VectorSearchFunc performs HNSW k-NN search on a named vector index.
-type VectorSearchFunc func(propertyName string, query []float32, k, ef int) ([]VectorSearchResult, error)
+// VectorSearchFunc performs HNSW k-NN search on the named vector index of one
+// tenant. Vector indexes are per tenant, so a search without the caller's
+// tenant reads another tenant's index: a cross-tenant read and a wrong answer
+// for the caller. A tenant with no index on propertyName must give an error
+// that errors.Is matches to storage.ErrNodeNotFound, as
+// GraphStorage.VectorSearchForTenant does.
+type VectorSearchFunc func(tenantID, propertyName string, query []float32, k, ef int) ([]VectorSearchResult, error)
 
-// HasVectorIndexFunc checks whether a vector index exists for a property.
-type HasVectorIndexFunc func(propertyName string) bool
+// HasVectorIndexFunc checks whether a tenant has a vector index for a property.
+type HasVectorIndexFunc func(tenantID, propertyName string) bool
 
-// GetNodeFunc fetches a node by ID (avoids importing storage in step types).
-type GetNodeFunc func(nodeID uint64) (any, error)
+// GetNodeFunc fetches a node of one tenant by ID (avoids importing storage in
+// step types). A node of another tenant is not found, the same as a missing
+// one, so the lookup leaks nothing.
+type GetNodeFunc func(tenantID string, nodeID uint64) (any, error)
 
 // VectorSearchResult mirrors vector.SearchResult without importing pkg/vector.
 type VectorSearchResult struct {

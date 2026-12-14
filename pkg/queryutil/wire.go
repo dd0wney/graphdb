@@ -25,8 +25,8 @@ func WireCapabilities(executor *query.Executor, graph *storage.GraphStorage) (*q
 			sim, err := vector.CosineSimilarity(a, b)
 			return float64(sim), err
 		},
-		func(propertyName string, q []float32, k, ef int) ([]query.VectorSearchResult, error) {
-			results, err := graph.VectorSearch(propertyName, q, k, ef)
+		func(tenantID, propertyName string, q []float32, k, ef int) ([]query.VectorSearchResult, error) {
+			results, err := graph.VectorSearchForTenant(tenantID, propertyName, q, k, ef)
 			if err != nil {
 				return nil, err
 			}
@@ -36,9 +36,9 @@ func WireCapabilities(executor *query.Executor, graph *storage.GraphStorage) (*q
 			}
 			return converted, nil
 		},
-		graph.HasVectorIndex,
-		func(nodeID uint64) (any, error) {
-			return graph.GetNode(nodeID)
+		graph.HasVectorIndexForTenant,
+		func(tenantID string, nodeID uint64) (any, error) {
+			return graph.GetNodeForTenant(nodeID, tenantID)
 		},
 	)
 

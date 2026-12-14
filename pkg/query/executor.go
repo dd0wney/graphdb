@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dd0wney/graphdb/pkg/storage"
+	"github.com/dd0wney/graphdb/pkg/tenant"
 )
 
 const (
@@ -172,8 +173,9 @@ func (e *Executor) executeSegment(ctx context.Context, query *Query, opts PathOp
 	default:
 	}
 
-	// Optimize plan
-	optimizedPlan := e.optimizer.Optimize(plan, query)
+	// Optimize plan for the caller's tenant: a pass reads per-tenant state
+	// (vector indexes), and this plan runs once, as this tenant.
+	optimizedPlan := e.optimizer.OptimizeForTenant(plan, query, tenant.MustFromContext(ctx))
 
 	// EXPLAIN: return the plan without executing
 	if query.Explain {
@@ -425,7 +427,11 @@ func rowKey(row map[string]any, columns []string) string {
 	return b.String()
 }
 
-// ExecuteWithText executes a query from text and uses query caching
+// ExecuteWithText executes a query from text and uses query caching.
+//
+// It plans and runs as the default tenant only: the cache key is the query
+// text, and a plan holds per-tenant choices (OptimizeForTenant). A caller that
+// serves other tenants must use ExecuteWithOptions with the tenant in ctx.
 func (e *Executor) ExecuteWithText(queryText string, query *Query) (*ResultSet, error) {
 	// This path does not go through ExecuteWithOptions, so it checks here.
 	if err := checkQueryNames(query); err != nil {

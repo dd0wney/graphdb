@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dd0wney/graphdb/pkg/tenant"
 	"github.com/dd0wney/graphdb/pkg/vector"
 )
 
@@ -76,7 +77,7 @@ func TestOptimizerPasses_KeepFilterOrder(t *testing.T) {
 					t.Skipf("does not parse: %v", perr)
 				}
 				built := ex.buildExecutionPlan(parsed)
-				optimized := NewOptimizer(gs).runPasses(built, parsed)
+				optimized := NewOptimizer(gs).runPasses(built, parsed, tenant.DefaultTenantID)
 				if err := filterOrderViolation(built, optimized); err != nil {
 					t.Errorf("%v\n  built:     %s\n  optimized: %s", err, planNames(built), planNames(optimized))
 				}
@@ -100,9 +101,9 @@ func TestOptimizerPasses_VectorAndIndexKeepFilterBeforeWrite(t *testing.T) {
 	ex := NewExecutor(gs)
 	ex.SetVectorSearch(
 		func(a, b []float32) (float64, error) { s, err := vector.CosineSimilarity(a, b); return float64(s), err },
-		func(string, []float32, int, int) ([]VectorSearchResult, error) { return nil, nil },
-		func(p string) bool { return p == "embedding" },
-		func(id uint64) (any, error) { return gs.GetNode(id) },
+		func(string, string, []float32, int, int) ([]VectorSearchResult, error) { return nil, nil },
+		func(_, p string) bool { return p == "embedding" },
+		func(tid string, id uint64) (any, error) { return gs.GetNodeForTenant(id, tid) },
 	)
 	for _, text := range []string{
 		"MATCH (p:T) WHERE vector.similarity(p.embedding, $q) > 0.8 AND p.k > 5 SET p.x = 1",
@@ -112,7 +113,7 @@ func TestOptimizerPasses_VectorAndIndexKeepFilterBeforeWrite(t *testing.T) {
 		t.Run(text, func(t *testing.T) {
 			parsed := parseCallInput(t, text)
 			built := ex.buildExecutionPlan(parsed)
-			optimized := ex.optimizer.runPasses(built, parsed)
+			optimized := ex.optimizer.runPasses(built, parsed, tenant.DefaultTenantID)
 			if err := filterOrderViolation(built, optimized); err != nil {
 				t.Errorf("%v\n  built:     %s\n  optimized: %s", err, planNames(built), planNames(optimized))
 			}

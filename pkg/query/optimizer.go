@@ -4,6 +4,7 @@ import (
 	"log"
 
 	"github.com/dd0wney/graphdb/pkg/storage"
+	"github.com/dd0wney/graphdb/pkg/tenant"
 )
 
 // Optimizer optimizes query execution plans
@@ -43,7 +44,15 @@ func NewOptimizer(graph *storage.GraphStorage) *Optimizer {
 // missed optimisation at worst. The log line names the violation so that the
 // pass at fault is found rather than silently paid for on every query.
 func (o *Optimizer) Optimize(plan *ExecutionPlan, query *Query) *ExecutionPlan {
-	result := o.runPasses(plan, query)
+	return o.OptimizeForTenant(plan, query, tenant.DefaultTenantID)
+}
+
+// OptimizeForTenant is Optimize for a plan that runs as tenantID. A pass that
+// reads per-tenant state, such as whether a vector index exists and its
+// distance metric, reads that tenant's state. The plan is then right only for
+// that tenant: do not run it as another.
+func (o *Optimizer) OptimizeForTenant(plan *ExecutionPlan, query *Query, tenantID string) *ExecutionPlan {
+	result := o.runPasses(plan, query, tenantID)
 	if err := filterOrderViolation(plan, result); err != nil {
 		log.Printf("WARNING: query optimizer broke the filter order, running the unoptimized plan: %v", err)
 		return plan
@@ -53,9 +62,9 @@ func (o *Optimizer) Optimize(plan *ExecutionPlan, query *Query) *ExecutionPlan {
 
 // runPasses applies each optimization pass in order and returns the raw result,
 // unchecked. Tests call it to see what the passes did before any guard ran.
-func (o *Optimizer) runPasses(plan *ExecutionPlan, query *Query) *ExecutionPlan {
+func (o *Optimizer) runPasses(plan *ExecutionPlan, query *Query, tenantID string) *ExecutionPlan {
 	// Vector search optimization runs first — it can replace the scan strategy
-	result := o.applyVectorSearchOptimization(plan, query)
+	result := o.applyVectorSearchOptimization(plan, query, tenantID)
 	result = o.applyIndexSelection(result, query)
 	result = o.applyFilterPushdown(result, query)
 	result = o.applyJoinOrdering(result, query)
@@ -235,7 +244,8 @@ type vectorCondition struct {
 
 // applyVectorSearchOptimization detects vector.similarity conditions in WHERE
 // and inserts a VectorSearchStep before the MatchStep for the target variable.
-func (o *Optimizer) applyVectorSearchOptimization(plan *ExecutionPlan, query *Query) *ExecutionPlan {
+// The index and its metric are tenantID's: vector indexes are per tenant.
+func (o *Optimizer) applyVectorSearchOptimization(plan *ExecutionPlan, query *Query, tenantID string) *ExecutionPlan {
 	if query.Where == nil || o.hasVectorIndex == nil || o.vectorSearch == nil {
 		return plan
 	}
@@ -246,7 +256,7 @@ func (o *Optimizer) applyVectorSearchOptimization(plan *ExecutionPlan, query *Qu
 	}
 
 	// Verify that a vector index exists for this property
-	if !o.hasVectorIndex(vc.propertyName) {
+	if !o.hasVectorIndex(tenantID, vc.propertyName) {
 		return plan
 	}
 
@@ -274,7 +284,7 @@ func (o *Optimizer) applyVectorSearchOptimization(plan *ExecutionPlan, query *Qu
 
 	// Determine distance metric from the graph's vector index
 	distanceMetric := "cosine"
-	if metric, err := o.graph.GetVectorIndexMetric(vc.propertyName); err == nil {
+	if metric, err := o.graph.GetVectorIndexMetricForTenant(tenantID, vc.propertyName); err == nil {
 		distanceMetric = string(metric)
 	}
 
