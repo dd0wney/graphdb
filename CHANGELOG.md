@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-15
+
+Cypher follows openCypher in four more places: `RETURN ... LIMIT 0` keeps no row, a repeated `SKIP`
+or `LIMIT` and `SKIP` after `LIMIT` are refused, a `MERGE` with a null property value is refused,
+and a `CREATE` with a null property value stores no property. Three of these are Breaking: a query
+that ran before can now fail, or store a node with one key less. A `vector.similarity` query now
+fails on an unreadable record, where it dropped the row. Go programs that set or read
+`query.Query.Limit` must change, because it is now `*int`. No snapshot or WAL format change.
+
 ### Fixed
 
 - **A Cypher `vector.similarity` query skipped an unreadable record with no error.** When the
@@ -1419,7 +1428,8 @@ Low backlog from the 2026-06-10 security re-audit (#371), across Waves 1–3.
 - 100x concurrency improvement
 - 650x faster LSM read performance
 
-[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.13.1...HEAD
+[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/dd0wney/graphdb/compare/v1.13.1...v1.14.0
 [1.13.1]: https://github.com/dd0wney/graphdb/compare/v1.13.0...v1.13.1
 [1.13.0]: https://github.com/dd0wney/graphdb/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/dd0wney/graphdb/compare/v1.11.1...v1.12.0

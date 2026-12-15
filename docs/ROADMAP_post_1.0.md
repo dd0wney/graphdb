@@ -2,7 +2,10 @@
 
 **Status:** proposal / living planning doc. Sketches the minor-version line from the
 v1.0.0 GA to the next major (v2.0.0).
-**Current release:** `v1.13.1` (2026-12-15, GPG-signed), a security patch: a Cypher
+**Current release:** `v1.14.0` (2026-12-15, GPG-signed): Cypher follows openCypher for
+`RETURN ... LIMIT 0`, the order and number of `SKIP` and `LIMIT`, and null in `MERGE` and
+`CREATE` (three Breaking changes), and a `vector.similarity` query fails on an unreadable record.
+`v1.13.1` (2026-12-15) was a security patch: a Cypher
 `vector.similarity` query reads only the caller's tenant (advisory GHSA-73jr-qf3w-93fx).
 `v1.13.0` (2026-11-30): Cypher follows the openCypher rules for
 null, three-valued logic, `ORDER BY`, `UNWIND` and `WITH ... SKIP/LIMIT`, refuses what it cannot
