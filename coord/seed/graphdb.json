@@ -1047,6 +1047,18 @@
       "track": "v1.4",
       "status": "pending",
       "title": "security(query): the Cypher vector.similarity fast path ignores the tenant. queryutil.WireCapabilities (wire.go:23) gives the executor graph.VectorSearch and graph.GetNode, which read the default tenant's index, so VectorSearchStep returns default-tenant nodes to any tenant and misses the caller's own nodes. Probe through handleQuery: tenant-A got [default-doc], a plain MATCH got [a-doc]. Fix: resolve the run's tenant and call VectorSearchForTenant and GetNodeForTenant; hasVectorIndex the same. Acceptance: tenant-A's vector query returns only tenant-A's nodes, seen red first. Read at 397fbe2"
+    },
+    {
+      "id": "v1.4-vector-step-unreadable-row-skipped",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: VectorSearchStep drops a row on any node-fetch error (executor_vector_step.go:64-66, `continue // skip nodes that can't be fetched`), so a record that the snapshot lists but cannot decode (ErrRecordUnreadable, CC11) vanishes from a vector.similarity result with no error. Skip only storage.ErrNodeNotFound (a node deleted between search and fetch, or another tenant's) and return every other error. Acceptance: a vector query over a store with one damaged indexed record fails with ErrRecordUnreadable, seen red first. Found in the #783 review; read at c50e1e4"
+    },
+    {
+      "id": "v1.4-vector-search-drop-race-error",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "storage: VectorSearchForTenant checks HasIndexForTenant (vector_operations.go:172) and then calls SearchForTenant, which returns a plain `no vector index exists for property` error (vector_index.go:178) when a drop lands between the two. The Cypher step falls back to the scan only on ErrNodeNotFound (#783), so that query fails while the same query a moment later succeeds. Return ErrNodeNotFound from that path too, or search under one lock. Acceptance: a test that drops the index between the check and the search (a hook or a fault seam) gets the scan answer, not an error, seen red first. Found in the #783 review; read at c50e1e4"
     }
   ],
   "deps": [
