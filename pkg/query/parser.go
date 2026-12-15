@@ -259,7 +259,7 @@ func (p *Parser) Parse() (*Query, error) {
 			if token.Type == TokenSkip {
 				query.Skip = n
 			} else {
-				query.Limit = n
+				query.Limit = &n
 			}
 
 		case TokenUnion:

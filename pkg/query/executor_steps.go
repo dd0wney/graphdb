@@ -813,7 +813,7 @@ func (oms *OptionalMatchStep) StepDetail() string {
 // ReturnStep executes a RETURN clause
 type ReturnStep struct {
 	returnClause *ReturnClause
-	limit        int
+	limit        *int
 	skip         int
 }
 

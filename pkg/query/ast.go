@@ -19,10 +19,12 @@ type Query struct {
 	UnionNext       *Query // For UNION chaining
 	Next            *Query // For WITH chaining
 	Call            *CallClause
-	Limit           int
-	Skip            int
-	Explain         bool
-	Profile         bool
+	// Limit is nil when the query has no LIMIT. LIMIT 0 is valid and keeps no
+	// row, so 0 cannot also mean "absent" (the same rule as WithClause.Limit).
+	Limit   *int
+	Skip    int
+	Explain bool
+	Profile bool
 
 	// InitialBindings are injected by WITH clause chaining
 	InitialBindings []*BindingSet

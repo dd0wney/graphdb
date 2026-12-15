@@ -17,6 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row and answered with the rest, one row short with no sign of it. The query now fails with
   `ErrRecordUnreadable`, as `GetNode` and `StreamNodes` do (CC11); over HTTP that is a 500. A node
   that is not found, deleted since the search or of another tenant, is still skipped.
+- **Cypher `RETURN ... LIMIT 0` kept every row, where openCypher keeps none.** `Query.Limit` was an
+  `int` whose zero also meant "no `LIMIT`", so the plan read `LIMIT 0` as absent. A query with
+  `RETURN` and no grouping key but with an aggregate, for example `RETURN count(p) LIMIT 0` or
+  `RETURN count(p) SKIP 1`, also ignored `SKIP` and `LIMIT`, and always gave its one row. Both
+  now give no rows. A query with no `LIMIT` still gives every row. `WITH ... LIMIT 0` already
+  kept none since #773.
+
+### Changed
+
+- **`query.Query.Limit` is now `*int`, `nil` when the query has no `LIMIT`**, the same as
+  `WithClause.Limit`. Go code that sets or reads the field must change; code that only parses and
+  runs query text needs no change. EXPLAIN shows `limit=none` for a query with no `LIMIT`, where it
+  showed `limit=0`.
 
 ## [1.13.1] - 2026-12-15
 

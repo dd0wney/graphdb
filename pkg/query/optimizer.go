@@ -275,8 +275,8 @@ func (o *Optimizer) applyVectorSearchOptimization(plan *ExecutionPlan, query *Qu
 
 	// Determine k from LIMIT (default 100, or LIMIT*10 for margin)
 	k := 100
-	if query.Limit > 0 {
-		k = query.Limit * 10
+	if query.Limit != nil && *query.Limit > 0 {
+		k = *query.Limit * 10
 		if k < 100 {
 			k = 100
 		}
@@ -430,7 +430,7 @@ func (o *Optimizer) applyJoinOrdering(plan *ExecutionPlan, query *Query) *Execut
 
 // applyEarlyTermination adds LIMIT pushdown where possible
 func (o *Optimizer) applyEarlyTermination(plan *ExecutionPlan, query *Query) *ExecutionPlan {
-	if query.Limit == 0 {
+	if query.Limit == nil {
 		return plan
 	}
 

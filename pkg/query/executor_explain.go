@@ -29,7 +29,11 @@ func (ds *DeleteStep) StepDetail() string {
 }
 func (rs *ReturnStep) StepName() string { return "ReturnStep" }
 func (rs *ReturnStep) StepDetail() string {
-	return fmt.Sprintf("items=%d limit=%d skip=%d", len(rs.returnClause.Items), rs.limit, rs.skip)
+	limit := "none"
+	if rs.limit != nil {
+		limit = fmt.Sprint(*rs.limit)
+	}
+	return fmt.Sprintf("items=%d limit=%s skip=%d", len(rs.returnClause.Items), limit, rs.skip)
 }
 func (ils *IndexLookupStep) StepName() string { return "IndexLookupStep" }
 func (ils *IndexLookupStep) StepDetail() string {

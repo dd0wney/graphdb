@@ -56,7 +56,7 @@ func buildColumnName(item *ReturnItem) string {
 }
 
 // buildResultSet builds the final result set
-func (e *Executor) buildResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit, skip int) (*ResultSet, error) {
+func (e *Executor) buildResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit *int, skip int) (*ResultSet, error) {
 	if err := checkAggregateInputs(ctx, returnClause.Items); err != nil {
 		return nil, err
 	}
@@ -71,9 +71,12 @@ func (e *Executor) buildResultSet(ctx *ExecutionContext, returnClause *ReturnCla
 		return e.buildGroupedResultSet(ctx, returnClause, limit, skip)
 	}
 
-	// Aggregates with no key: one row over all bindings.
+	// Aggregates with no key: one row over all bindings. SKIP and LIMIT still
+	// apply to that row, so SKIP 1 or LIMIT 0 keeps none.
 	if hasAggregates(returnClause.Items) {
-		return e.buildAggregateResultSet(ctx, returnClause), nil
+		resultSet := e.buildAggregateResultSet(ctx, returnClause)
+		e.applyPostProcessing(resultSet, returnClause, limit, skip, false)
+		return resultSet, nil
 	}
 
 	// Build regular results
@@ -158,7 +161,7 @@ func (e *Executor) buildAggregateResultSet(ctx *ExecutionContext, returnClause *
 // first appear, and each output row takes its key columns from the first
 // binding of its group, so a key keeps its type: an int stays an int, a node
 // stays a node.
-func (e *Executor) buildGroupedResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit, skip int) (*ResultSet, error) {
+func (e *Executor) buildGroupedResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit *int, skip int) (*ResultSet, error) {
 	resultSet := &ResultSet{
 		Columns: make([]string, 0, len(returnClause.Items)),
 		Rows:    make([]map[string]any, 0),
@@ -369,7 +372,7 @@ func canonicalFloat(f float64) string {
 }
 
 // buildRegularResultSet builds results for regular (non-aggregate) queries
-func (e *Executor) buildRegularResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit, skip int) (*ResultSet, error) {
+func (e *Executor) buildRegularResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit *int, skip int) (*ResultSet, error) {
 	resultSet := &ResultSet{
 		Columns: make([]string, 0),
 		Rows:    make([]map[string]any, 0),
