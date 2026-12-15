@@ -121,10 +121,11 @@ func TestCypherWrite_ListAndMapKeepStructure(t *testing.T) {
 	}
 }
 
-// TestCypherCreate_NullStoresNull pins that CREATE with a null property
-// stores a JSON null, the rule REST POST follows (CC24), not the string
-// "<nil>".
-func TestCypherCreate_NullStoresNull(t *testing.T) {
+// TestCypherCreate_NullStoresNoProperty pins that CREATE with a null property
+// stores no property, as openCypher does, and never the string "<nil>". It
+// stored a JSON null from #637 until the openCypher rule; REST POST /nodes
+// still stores a JSON null (CC24), a different surface.
+func TestCypherCreate_NullStoresNoProperty(t *testing.T) {
 	server, cleanup := setupTestServer(t)
 	defer cleanup()
 
@@ -134,10 +135,8 @@ func TestCypherCreate_NullStoresNull(t *testing.T) {
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("created nodes = %d, err = %v; want 1", len(nodes), err)
 	}
-	got, ok := nodes[0].Properties["x"]
-	want := storage.ValueFromJSON(nil)
-	if !ok || got.Type != want.Type || string(got.Data) != string(want.Data) {
-		t.Errorf("x = %+v (present=%v), want a JSON null %+v", got, ok, want)
+	if got, ok := nodes[0].Properties["x"]; ok {
+		t.Errorf("x stored as type %v data %q, want no property x", got.Type, got.Data)
 	}
 }
 

@@ -153,14 +153,22 @@ func patternHasRowExpr(pattern *Pattern) bool {
 	return false
 }
 
-// refuseNullMergeValues refuses a MERGE whose property map calculates to null
-// for any of rows, as openCypher does: a node with a null key cannot be found
-// again, so each run would add another.
+// refuseNullMergeValues refuses a MERGE whose property map holds null, or
+// calculates to null for any of rows, as openCypher does: a node with a null
+// key cannot be found again, so each run would add another.
 //
 // MergeStep runs it over every row before the first write, so a null in the
 // last row of a batch does not leave the earlier rows written.
 func refuseNullMergeValues(pattern *Pattern, rows []*BindingSet) error {
-	if pattern == nil || !patternHasRowExpr(pattern) {
+	if pattern == nil {
+		return nil
+	}
+	// A literal null or a null parameter is nil in the map by now, the same
+	// for every row, so it is refused before any row is read.
+	if err := refuseNullLiteral(pattern); err != nil {
+		return err
+	}
+	if !patternHasRowExpr(pattern) {
 		return nil
 	}
 	for _, row := range rows {
@@ -182,6 +190,39 @@ func refuseNullMergeValues(pattern *Pattern, rows []*BindingSet) error {
 		}
 	}
 	return nil
+}
+
+// refuseNullLiteral refuses a pattern whose property map holds a nil value.
+func refuseNullLiteral(pattern *Pattern) error {
+	for _, n := range pattern.Nodes {
+		if n == nil {
+			continue
+		}
+		if key, ok := nullKey(n.Properties); ok {
+			return refusef("MERGE: Cannot merge node using null property value for %s", key)
+		}
+	}
+	for _, r := range pattern.Relationships {
+		if r == nil {
+			continue
+		}
+		if key, ok := nullKey(r.Properties); ok {
+			return refusef("MERGE: Cannot merge relationship using null property value for %s", key)
+		}
+	}
+	return nil
+}
+
+// nullKey returns the smallest key whose value is nil, so the error names the
+// same key on every run.
+func nullKey(props map[string]any) (string, bool) {
+	smallest, found := "", false
+	for key, v := range props {
+		if v == nil && (!found || key < smallest) {
+			smallest, found = key, true
+		}
+	}
+	return smallest, found
 }
 
 // refuseNullRowValue refuses props when a row expression in it is null for row.
