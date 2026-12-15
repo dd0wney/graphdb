@@ -407,9 +407,10 @@ func TestParser_SetClause(t *testing.T) {
 	}
 }
 
-// TestParser_LimitSkip tests LIMIT and SKIP
+// TestParser_LimitSkip tests LIMIT and SKIP. openCypher writes SKIP first;
+// LIMIT before SKIP is refused (TestRepeatedSkipLimitRefused).
 func TestParser_LimitSkip(t *testing.T) {
-	input := "MATCH (n) RETURN n LIMIT 10 SKIP 5"
+	input := "MATCH (n) RETURN n SKIP 5 LIMIT 10"
 	tokens, _ := NewLexer(input).Tokenize()
 	parser := NewParser(tokens)
 

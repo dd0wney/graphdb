@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: a repeated `SKIP` or `LIMIT` after `RETURN`, and `SKIP` written after `LIMIT`, are
+  now refused.** `RETURN x SKIP 1 SKIP 2` and `RETURN x LIMIT 1 LIMIT 2` parsed, and the last value
+  replaced the first with no error; the error now says `repeated SKIP` or `repeated LIMIT`. graphdb
+  applies `SKIP` before `LIMIT` whatever the text order, so `RETURN x LIMIT 2 SKIP 1` gave the rows
+  of `SKIP 1 LIMIT 2`. openCypher allows `SKIP` only before `LIMIT`, and the parser now refuses the
+  other order with a message that says to write `SKIP` first. The same forms after `WITH` were
+  already refused.
 - **`query.Query.Limit` is now `*int`, `nil` when the query has no `LIMIT`**, the same as
   `WithClause.Limit`. Go code that sets or reads the field must change; code that only parses and
   runs query text needs no change. EXPLAIN shows `limit=none` for a query with no `LIMIT`, where it

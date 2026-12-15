@@ -31,6 +31,9 @@ func (p *Parser) Parse() (*Query, error) {
 	// before it; the plan filters once, right after every MATCH, so a WHERE
 	// anywhere else would run before the clause it was written after.
 	last := ""
+	// SKIP and LIMIT are fields, not clauses, so query.Return != nil cannot
+	// tell a second one from the first, and SKIP 0 looks like no SKIP.
+	seenSkip, seenLimit := false, false
 	for !p.isAtEnd() {
 		token := p.peek()
 
@@ -252,14 +255,25 @@ func (p *Parser) Parse() (*Query, error) {
 			if token.Type == TokenSkip {
 				name = "SKIP"
 			}
+			// A second value used to replace the first with no error.
+			if (token.Type == TokenSkip && seenSkip) || (token.Type == TokenLimit && seenLimit) {
+				return nil, repeatedClauseError(name, token)
+			}
+			// The plan applies SKIP before LIMIT whatever the text order, and
+			// openCypher allows SKIP only before LIMIT.
+			if token.Type == TokenSkip && seenLimit {
+				return nil, syntaxErrorAt(token, "SKIP after LIMIT is not supported: write SKIP before LIMIT")
+			}
 			n, err := p.parseSkipLimitValue(name)
 			if err != nil {
 				return nil, err
 			}
 			if token.Type == TokenSkip {
 				query.Skip = n
+				seenSkip = true
 			} else {
 				query.Limit = &n
+				seenLimit = true
 			}
 
 		case TokenUnion:
