@@ -36,7 +36,7 @@ func TestExecutor_Limit(t *testing.T) {
 				{Expression: &PropertyExpression{Variable: "n", Property: "name"}},
 			},
 		},
-		Limit: 2,
+		Limit: new(2),
 	}
 
 	result, err := executor.Execute(query)

@@ -418,8 +418,8 @@ func TestParser_LimitSkip(t *testing.T) {
 		t.Fatalf("Parse failed: %v", err)
 	}
 
-	if query.Limit != 10 {
-		t.Errorf("Expected LIMIT 10, got %d", query.Limit)
+	if query.Limit == nil || *query.Limit != 10 {
+		t.Errorf("Expected LIMIT 10, got %v", query.Limit)
 	}
 
 	if query.Skip != 5 {
@@ -478,8 +478,8 @@ func TestParser_ComplexQuery(t *testing.T) {
 		t.Error("Expected RETURN clause")
 	}
 
-	if query.Limit != 100 {
-		t.Errorf("Expected LIMIT 100, got %d", query.Limit)
+	if query.Limit == nil || *query.Limit != 100 {
+		t.Errorf("Expected LIMIT 100, got %v", query.Limit)
 	}
 }
 

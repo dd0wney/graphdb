@@ -263,7 +263,7 @@ func (e *Executor) executeWithChain(ctx context.Context, plan *ExecutionPlan, qu
 
 // sliceRows drops the first *skip rows, then keeps at most *limit of the rest.
 // A nil bound does nothing.
-func sliceRows(rows []*BindingSet, skip, limit *int) []*BindingSet {
+func sliceRows[T any](rows []T, skip, limit *int) []T {
 	if skip != nil {
 		rows = rows[min(max(*skip, 0), len(rows)):]
 	}

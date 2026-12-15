@@ -918,7 +918,7 @@ func TestExecutor_GroupBy_LIMIT_SKIP(t *testing.T) {
 			},
 		},
 		Skip:  1,
-		Limit: 3,
+		Limit: new(3),
 	}
 
 	result, err := executor.Execute(query)
@@ -1086,7 +1086,7 @@ func TestExecutor_ComplexQuery(t *testing.T) {
 				{Expression: &PropertyExpression{Variable: "n", Property: "department"}, Ascending: true},
 			},
 		},
-		Limit: 2,
+		Limit: new(2),
 	}
 
 	result, err := executor.Execute(query)

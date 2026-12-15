@@ -6,7 +6,7 @@ import (
 )
 
 // applyPostProcessing applies DISTINCT, ORDER BY, SKIP, and LIMIT to results
-func (e *Executor) applyPostProcessing(resultSet *ResultSet, returnClause *ReturnClause, limit, skip int, applyDistinct bool) {
+func (e *Executor) applyPostProcessing(resultSet *ResultSet, returnClause *ReturnClause, limit *int, skip int, applyDistinct bool) {
 	// Apply DISTINCT
 	if applyDistinct && returnClause.Distinct {
 		resultSet.Rows = e.deduplicateRows(resultSet.Rows)
@@ -17,19 +17,9 @@ func (e *Executor) applyPostProcessing(resultSet *ResultSet, returnClause *Retur
 		e.sortRows(resultSet.Rows, returnClause.OrderBy)
 	}
 
-	// Apply SKIP
-	if skip > 0 {
-		if skip >= len(resultSet.Rows) {
-			resultSet.Rows = []map[string]any{}
-		} else {
-			resultSet.Rows = resultSet.Rows[skip:]
-		}
-	}
-
-	// Apply LIMIT
-	if limit > 0 && len(resultSet.Rows) > limit {
-		resultSet.Rows = resultSet.Rows[:limit]
-	}
+	// SKIP, then LIMIT, by the same rule as WITH. A nil limit means no LIMIT;
+	// LIMIT 0 keeps no row.
+	resultSet.Rows = sliceRows(resultSet.Rows, &skip, limit)
 
 	resultSet.Count = len(resultSet.Rows)
 }
