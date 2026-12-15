@@ -2,7 +2,9 @@
 
 **Status:** proposal / living planning doc. Sketches the minor-version line from the
 v1.0.0 GA to the next major (v2.0.0).
-**Current release:** `v1.13.0` (2026-11-30, GPG-signed): Cypher follows the openCypher rules for
+**Current release:** `v1.13.1` (2026-12-15, GPG-signed), a security patch: a Cypher
+`vector.similarity` query reads only the caller's tenant (advisory GHSA-73jr-qf3w-93fx).
+`v1.13.0` (2026-11-30): Cypher follows the openCypher rules for
 null, three-valued logic, `ORDER BY`, `UNWIND` and `WITH ... SKIP/LIMIT`, refuses what it cannot
 answer correctly (two Breaking changes), and an encrypted store refuses a wrong key at open.
 `v1.12.1` (2026-11-14) was a patch from `release/v1.12.x`: Cypher
