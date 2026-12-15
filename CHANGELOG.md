@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.1] - 2026-12-15
+
+A security patch with one fix: a Cypher `vector.similarity` query from one tenant read the
+nodes of the default tenant (advisory GHSA-73jr-qf3w-93fx). The release is v1.13.0 plus #783;
+the other commits since v1.13.0 change only documentation and release pointers. No snapshot or WAL
+format change. Go programs that call `Executor.SetVectorSearch` directly must pass functions
+that take the tenant (see below).
+
 ### Security
 
 - **Cypher `vector.similarity` read another tenant's nodes.** When a `WHERE` held
@@ -1371,7 +1379,8 @@ Low backlog from the 2026-06-10 security re-audit (#371), across Waves 1–3.
 - 100x concurrency improvement
 - 650x faster LSM read performance
 
-[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.13.0...HEAD
+[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.13.1...HEAD
+[1.13.1]: https://github.com/dd0wney/graphdb/compare/v1.13.0...v1.13.1
 [1.13.0]: https://github.com/dd0wney/graphdb/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/dd0wney/graphdb/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/dd0wney/graphdb/compare/v1.11.0...v1.11.1
