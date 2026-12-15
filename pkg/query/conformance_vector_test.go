@@ -75,8 +75,8 @@ func wireVectorSearch(t *testing.T, gs *storage.GraphStorage, executor *Executor
 			return float64(sim), err
 		},
 		// searchFn — delegates to storage
-		func(propertyName string, query []float32, k, ef int) ([]VectorSearchResult, error) {
-			results, err := gs.VectorSearch(propertyName, query, k, ef)
+		func(tenantID, propertyName string, query []float32, k, ef int) ([]VectorSearchResult, error) {
+			results, err := gs.VectorSearchForTenant(tenantID, propertyName, query, k, ef)
 			if err != nil {
 				return nil, err
 			}
@@ -87,12 +87,12 @@ func wireVectorSearch(t *testing.T, gs *storage.GraphStorage, executor *Executor
 			return converted, nil
 		},
 		// hasIndexFn
-		func(propertyName string) bool {
-			return gs.HasVectorIndex(propertyName)
+		func(tenantID, propertyName string) bool {
+			return gs.HasVectorIndexForTenant(tenantID, propertyName)
 		},
 		// getNodeFn
-		func(nodeID uint64) (any, error) {
-			return gs.GetNode(nodeID)
+		func(tenantID string, nodeID uint64) (any, error) {
+			return gs.GetNodeForTenant(nodeID, tenantID)
 		},
 	)
 }

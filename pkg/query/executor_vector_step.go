@@ -1,6 +1,7 @@
 package query
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/dd0wney/graphdb/pkg/storage"
@@ -31,8 +32,18 @@ func (vs *VectorSearchStep) Execute(ctx *ExecutionContext) error {
 		return fmt.Errorf("VectorSearchStep: %w", err)
 	}
 
-	// Call HNSW search
-	results, err := vs.searchFn(vs.propertyName, queryVec, vs.k, vs.ef)
+	// Search the caller's index only: indexes are per tenant, and the
+	// default tenant's index answered every tenant before (A6c-query).
+	results, err := vs.searchFn(ctx.tenantID, vs.propertyName, queryVec, vs.k, vs.ef)
+	if errors.Is(err, storage.ErrNodeNotFound) {
+		// The tenant has no index on this property: it was dropped after the
+		// plan was made and before the search checked for it. The rows stay
+		// as they are, so the plan runs as if it had no vector step: the MATCH
+		// scans and the WHERE computes vector.similarity. The answer is the
+		// same, only slower. A drop that lands between that check and the
+		// search itself still fails the query with the index's own error.
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("VectorSearchStep search failed: %w", err)
 	}
@@ -50,7 +61,7 @@ func (vs *VectorSearchStep) Execute(ctx *ExecutionContext) error {
 		if vs.getNodeFn == nil {
 			continue
 		}
-		nodeAny, err := vs.getNodeFn(sr.NodeID)
+		nodeAny, err := vs.getNodeFn(ctx.tenantID, sr.NodeID)
 		if err != nil {
 			continue // skip nodes that can't be fetched
 		}

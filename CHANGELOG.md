@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Cypher `vector.similarity` read another tenant's nodes.** When a `WHERE` held
+  `vector.similarity(n.prop, $q) > t` and the default tenant had a vector index on `prop`,
+  `/query` searched the default tenant's index and fetched its nodes for every caller. A query
+  from another tenant returned the default tenant's nodes and missed its own. The vector step now
+  searches and fetches as the caller's tenant, and the optimiser reads the caller's index and
+  metric. A tenant with no index on the property gets the scan and the function, as before.
+  Plain `MATCH`, the REST vector routes and GraphQL were not affected.
+  **Breaking (Go API):** `query.VectorSearchFunc`, `HasVectorIndexFunc` and `GetNodeFunc` take a
+  tenant ID as their first argument, so a direct caller of `Executor.SetVectorSearch` must pass
+  tenant-aware functions. `queryutil.WireCapabilities` does this already.
+
 ## [1.13.0] - 2026-11-30
 
 A minor release. Most of it is Cypher correctness: graphdb now follows the openCypher rules for

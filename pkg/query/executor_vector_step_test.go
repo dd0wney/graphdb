@@ -35,13 +35,13 @@ func TestVectorSearchStep_ThresholdFiltering(t *testing.T) {
 		threshold:            0.8,
 		labels:               []string{"Concept"},
 		queryVectorParamName: "query_embedding",
-		searchFn: func(prop string, q []float32, k, ef int) ([]VectorSearchResult, error) {
+		searchFn: func(_, prop string, q []float32, k, ef int) ([]VectorSearchResult, error) {
 			return searchResults, nil
 		},
 		similarityFn: func(a, b []float32) (float64, error) {
 			return 0, nil // not used in HNSW path
 		},
-		getNodeFn: func(nodeID uint64) (any, error) {
+		getNodeFn: func(_ string, nodeID uint64) (any, error) {
 			if node, ok := nodes[nodeID]; ok {
 				return node, nil
 			}
@@ -98,10 +98,10 @@ func TestVectorSearchStep_LabelFiltering(t *testing.T) {
 		threshold:            0.5,
 		labels:               []string{"Concept"},
 		queryVectorParamName: "query_embedding",
-		searchFn: func(prop string, q []float32, k, ef int) ([]VectorSearchResult, error) {
+		searchFn: func(_, prop string, q []float32, k, ef int) ([]VectorSearchResult, error) {
 			return searchResults, nil
 		},
-		getNodeFn: func(nodeID uint64) (any, error) {
+		getNodeFn: func(_ string, nodeID uint64) (any, error) {
 			if node, ok := nodes[nodeID]; ok {
 				return node, nil
 			}
@@ -141,7 +141,7 @@ func TestVectorSearchStep_EmptyResults(t *testing.T) {
 		propertyName:         "embedding",
 		threshold:            0.99,
 		queryVectorParamName: "q",
-		searchFn: func(prop string, q []float32, k, ef int) ([]VectorSearchResult, error) {
+		searchFn: func(_, prop string, q []float32, k, ef int) ([]VectorSearchResult, error) {
 			return []VectorSearchResult{}, nil
 		},
 		k:              100,
@@ -180,10 +180,10 @@ func TestVectorSearchStep_CarriesForwardBindings(t *testing.T) {
 		propertyName:         "embedding",
 		threshold:            0.5,
 		queryVectorParamName: "q",
-		searchFn: func(prop string, q []float32, k, ef int) ([]VectorSearchResult, error) {
+		searchFn: func(_, prop string, q []float32, k, ef int) ([]VectorSearchResult, error) {
 			return searchResults, nil
 		},
-		getNodeFn: func(nodeID uint64) (any, error) {
+		getNodeFn: func(_ string, nodeID uint64) (any, error) {
 			if node, ok := nodes[nodeID]; ok {
 				return node, nil
 			}
@@ -223,5 +223,43 @@ func TestVectorSearchStep_CarriesForwardBindings(t *testing.T) {
 	}
 	if _, ok := binding.bindings["c"].(*storage.Node); !ok {
 		t.Errorf("expected 'c' to be bound to *storage.Node")
+	}
+}
+
+// A tenant with no index on the property makes the search report
+// ErrNodeNotFound, for example when the index was dropped after the plan was
+// made. The step must then leave the rows as they are, so the MATCH scans and
+// the WHERE computes vector.similarity, as in a plan with no vector step. An
+// empty result would drop every row of a valid query, and an error would
+// refuse it.
+func TestVectorSearchStep_NoIndexForTenantLeavesRows(t *testing.T) {
+	var gotTenant string
+	step := &VectorSearchStep{
+		variable:             "c",
+		propertyName:         "embedding",
+		queryVectorParamName: "q",
+		searchFn: func(tenantID, _ string, _ []float32, _, _ int) ([]VectorSearchResult, error) {
+			gotTenant = tenantID
+			return nil, fmt.Errorf("search: %w", storage.ErrNodeNotFound)
+		},
+		k:              100,
+		ef:             50,
+		distanceMetric: "cosine",
+	}
+	seed := &BindingSet{bindings: map[string]any{"$q": []float32{1.0}}}
+	execCtx := &ExecutionContext{
+		context:  context.Background(),
+		tenantID: "tenant-A",
+		results:  []*BindingSet{seed},
+	}
+
+	if err := step.Execute(execCtx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if gotTenant != "tenant-A" {
+		t.Errorf("search ran as tenant %q, want tenant-A", gotTenant)
+	}
+	if len(execCtx.results) != 1 || execCtx.results[0] != seed {
+		t.Errorf("rows changed: got %v, want the seed row unchanged", execCtx.results)
 	}
 }

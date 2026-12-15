@@ -783,12 +783,12 @@ func TestOptimizer_InsertVectorSearchStep(t *testing.T) {
 	optimizer := NewOptimizer(graph)
 
 	// Wire up mock vector functions
-	optimizer.hasVectorIndex = func(prop string) bool { return prop == "embedding" }
-	optimizer.vectorSearch = func(prop string, q []float32, k, ef int) ([]VectorSearchResult, error) {
+	optimizer.hasVectorIndex = func(_, prop string) bool { return prop == "embedding" }
+	optimizer.vectorSearch = func(_, prop string, q []float32, k, ef int) ([]VectorSearchResult, error) {
 		return nil, nil
 	}
 	optimizer.similarityFn = func(a, b []float32) (float64, error) { return 0, nil }
-	optimizer.getNodeFn = func(id uint64) (any, error) { return nil, nil }
+	optimizer.getNodeFn = func(_ string, id uint64) (any, error) { return nil, nil }
 
 	query := &Query{
 		Match: &MatchClause{
@@ -850,7 +850,7 @@ func TestOptimizer_NoVectorIndex_NoOptimization(t *testing.T) {
 	optimizer := NewOptimizer(graph)
 
 	// No vector index configured
-	optimizer.hasVectorIndex = func(prop string) bool { return false }
+	optimizer.hasVectorIndex = func(_, prop string) bool { return false }
 
 	query := &Query{
 		Match: &MatchClause{
