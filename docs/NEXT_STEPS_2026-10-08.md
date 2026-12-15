@@ -41,6 +41,7 @@ the same PR as this file.
 | v1.12.1 | 2026-11-14 | Patch from `release/v1.12.x` (#758): Cypher writes with a property index honour the full `WHERE`, and a parameter has its value in each query segment (GHSA-fjm7-wf5c-2jhh) |
 | v1.13.0 | 2026-11-30 | Cypher follows openCypher null, three-valued logic, `ORDER BY`, `UNWIND` and `WITH ... SKIP/LIMIT`, with two Breaking refusals; an encrypted store refuses a wrong key at open (`keycheck.json`, #779) |
 | v1.13.1 | 2026-12-15 | Security patch (#783): a Cypher `vector.similarity` query reads only the caller's tenant (GHSA-73jr-qf3w-93fx, medium) |
+| v1.14.0 | 2026-12-15 | Cypher follows openCypher for `RETURN ... LIMIT 0` (#789), `SKIP`/`LIMIT` repeats and order (#790) and null in `MERGE` and `CREATE` (#791), three Breaking changes; a `vector.similarity` query fails on an unreadable record (#788); `query.Query.Limit` is `*int`. Tag on `4b92eec`, documents #793 |
 
 A new embedding consumer, `oit-cyber/mapper` (session `mapper-6b`), drove most of the 2026-10-08
 findings. It pins v1.6.0 and moves to v1.7.0 next.
@@ -71,11 +72,25 @@ or spec before code; **S** a spike.
    tenant-blind, so a tenant got the default tenant's nodes (advisory GHSA-73jr-qf3w-93fx). The
    step and the optimiser now use the caller's tenant. Three follow-ups, seeded in #787:
    `v1.4-vector-step-unreadable-row-skipped` (the step skips a row on any node-fetch error, so
-   `ErrRecordUnreadable` (CC11) disappears with no error; fix in #788),
+   `ErrRecordUnreadable` (CC11) disappears with no error; fix in #788, released in v1.14.0),
    `v1.4-vector-search-drop-race-error` (an index drop between the existence check and the search
    fails the query instead of falling back to the scan), and **D**
    `v1.4-vector-rebuild-skips-unreadable-record` (an mmap reopen rebuilds the vector index without
    a record that does not decode, and says nothing).
+7. ~~`v1.4-cypher-return-limit-zero`~~ ✅ **DONE 2026-12-15 (#789, released in v1.14.0)** —
+   `RETURN ... LIMIT 0` kept every row because `Query.Limit` 0 also meant "no `LIMIT`"; the field
+   is now `*int`. The test found that a keyless aggregate (`RETURN count(p)`) ignored `SKIP` and
+   `LIMIT` too. `WITH` and `RETURN` now cut rows with one helper, `sliceRows`.
+8. ~~`v1.4-cypher-repeated-skip-limit`~~ ✅ **DONE 2026-12-15 (#790, released in v1.14.0)** —
+   Breaking. A repeated `SKIP` or `LIMIT` after `RETURN` is refused, and so is `SKIP` after `LIMIT`
+   (a probe found `LIMIT 2 SKIP 1` gave the rows of `SKIP 1 LIMIT 2`; added with the user's
+   approval). Related, pending: `v1.4-cypher-skip-limit-parameter` (same parser case).
+9. ~~`v1.4-cypher-merge-null-property`~~ ✅ **DONE 2026-12-15 (#791, released in v1.14.0)** —
+   Breaking. A `MERGE` with a literal null or a null parameter is refused with no write, and a
+   `CREATE` with a null value stores no property (it stored the JSON text `null`). The user chose
+   the openCypher rule over the #637 parity with REST `POST /nodes`; CC24 (REST) is unchanged.
+   Open: `docs/STABILITY_POLICY.md` calls such a change major, while v1.13.0 and v1.14.0 shipped
+   Cypher Breaking changes as minor (handoff `SESSION_HANDOFF_2026-12-15-0533Z.md`, question 2).
 
 ### Track S — storage robustness
 
