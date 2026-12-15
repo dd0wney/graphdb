@@ -95,6 +95,24 @@ func convertCreateProperty(val any) (storage.Value, error) {
 	return convertToStorageValue(val), nil
 }
 
+// createProps converts the property map of a CREATE or MERGE pattern. A null
+// value stores no property, as openCypher does: CREATE (n {a: null}) gives a
+// node with no a. Stored, the null became the JSON text "null".
+func createProps(in map[string]any) (map[string]storage.Value, error) {
+	props := make(map[string]storage.Value, len(in))
+	for key, val := range in {
+		if val == nil {
+			continue
+		}
+		sv, err := convertCreateProperty(val)
+		if err != nil {
+			return nil, err
+		}
+		props[key] = sv
+	}
+	return props, nil
+}
+
 // IndexLookupStep uses a property index for efficient node lookup
 // This replaces a full scan when the optimizer detects an indexable equality condition
 type IndexLookupStep struct {
@@ -225,13 +243,9 @@ func (cs *CreateStep) createPattern(ctx *ExecutionContext, pattern *Pattern, row
 			from, to = to, from
 		}
 
-		props := make(map[string]storage.Value)
-		for key, val := range rel.Properties {
-			sv, err := convertCreateProperty(val)
-			if err != nil {
-				return err
-			}
-			props[key] = sv
+		props, err := createProps(rel.Properties)
+		if err != nil {
+			return err
 		}
 
 		// Audit A6c-query: tenant-scoped edge create. Uses
@@ -322,13 +336,9 @@ func (cs *CreateStep) bindOrCreateNode(ctx *ExecutionContext, np *NodePattern, r
 		return node, nil
 	}
 
-	props := make(map[string]storage.Value)
-	for key, val := range np.Properties {
-		sv, err := convertCreateProperty(val)
-		if err != nil {
-			return nil, err
-		}
-		props[key] = sv
+	props, err := createProps(np.Properties)
+	if err != nil {
+		return nil, err
 	}
 
 	// Audit A6c-query: tenant-scoped node create. ADR 0001: through the

@@ -62,13 +62,9 @@ func (o *CreateOperator) Next(ctx *ExecutionContext) (*BindingSet, error) {
 			}
 
 			// Create new node
-			props := make(map[string]storage.Value)
-			for k, v := range nodePat.Properties {
-				sv, err := convertCreateProperty(v)
-				if err != nil {
-					return nil, err
-				}
-				props[k] = sv
+			props, err := createProps(nodePat.Properties)
+			if err != nil {
+				return nil, err
 			}
 			// ADR 0001: through the registry. Writes made before a refusal stay.
 			node, err := ctx.graph.CreateNodeWithUniquenessRulesForTenant(ctx.tenantID, nodePat.Labels, props)
@@ -85,13 +81,9 @@ func (o *CreateOperator) Next(ctx *ExecutionContext) (*BindingSet, error) {
 			src := createdNodes[relPat.From]
 			dst := createdNodes[relPat.To]
 
-			props := make(map[string]storage.Value)
-			for k, v := range relPat.Properties {
-				sv, err := convertCreateProperty(v)
-				if err != nil {
-					return nil, err
-				}
-				props[k] = sv
+			props, err := createProps(relPat.Properties)
+			if err != nil {
+				return nil, err
 			}
 
 			edge, err := ctx.graph.CreateEdgeWithTenant(ctx.tenantID, src.ID, dst.ID, relPat.Type, props, 1.0)
@@ -358,13 +350,9 @@ func (o *MergeOperator) Next(ctx *ExecutionContext) (*BindingSet, error) {
 		}
 
 		// Not found - ON CREATE
-		props := make(map[string]storage.Value)
-		for k, v := range nodePat.Properties {
-			sv, err := convertCreateProperty(v)
-			if err != nil {
-				return nil, err
-			}
-			props[k] = sv
+		props, err := createProps(nodePat.Properties)
+		if err != nil {
+			return nil, err
 		}
 		// ADR 0001: through the registry. This spike operator does not retry
 		// the match after a concurrent create; it returns the refusal.

@@ -26,6 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: a Cypher `CREATE` with a null property value now stores no property, as openCypher
+  does.** `CREATE (n:L {a: null, b: 1})`, `CREATE (n:L {a: $p})` with a null `$p`, and a row
+  expression that is null, stored `a` as a JSON null from #637. They now store no `a`, for nodes and
+  for relationships. `n.a` and `n.a IS NULL` give the same answer as before; `keys(n)`,
+  `properties(n)` and a REST read of the node no longer show `a`. A property already stored as null
+  stays as it is. REST `POST /nodes` still stores a JSON null (CC24), and `SET n.a = null` still
+  removes the property.
+- **Breaking: a `MERGE` whose property value is a literal null or a null parameter is now refused,
+  with no write.** `MERGE (n:L {id: null})` and `MERGE (n:L {id: $p})` with a null `$p` created a
+  node with a null key on every run, because a null key never matches. The error is the one a null
+  row expression already gave: `MERGE: Cannot merge node using null property value for id` (or
+  `relationship`).
 - **Breaking: a repeated `SKIP` or `LIMIT` after `RETURN`, and `SKIP` written after `LIMIT`, are
   now refused.** `RETURN x SKIP 1 SKIP 2` and `RETURN x LIMIT 1 LIMIT 2` parsed, and the last value
   replaced the first with no error; the error now says `repeated SKIP` or `repeated LIMIT`. graphdb
