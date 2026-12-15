@@ -69,8 +69,11 @@ or spec before code; **S** a spike.
 6. ~~`v1.4-cypher-vector-tenant-scope`~~ ✅ **DONE 2026-12-15 (#783, released in v1.13.1)** — the
    `vector.similarity` fast path searched the default tenant's vector index and fetched nodes
    tenant-blind, so a tenant got the default tenant's nodes (advisory GHSA-73jr-qf3w-93fx). The
-   step and the optimiser now use the caller's tenant. Two follow-ups are unseeded (see
-   "Unseeded gaps").
+   step and the optimiser now use the caller's tenant. Two follow-ups, seeded in #787:
+   `v1.4-vector-step-unreadable-row-skipped` (the step skips a row on any node-fetch error, so
+   `ErrRecordUnreadable` (CC11) disappears with no error) and `v1.4-vector-search-drop-race-error`
+   (an index drop between the existence check and the search fails the query instead of falling
+   back to the scan).
 
 ### Track S — storage robustness
 
@@ -232,14 +235,6 @@ Two found on 2026-10-22 are not seeded, because no coord session was live. File:
   `compactMu`, so a handler that outlives shutdown can write `snapshot.*` after the directory lock
   is released (#695 now promises one writer per directory).
 - `graphdb-admin backup restore --into` takes no directory lock.
-
-Two found on 2026-12-15 while fixing #783 are not seeded, because no coord session was live. File
-references are in `docs/internals/design/SESSION_HANDOFF_2026-12-15-0137Z.md`, "New gaps":
-
-- `VectorSearchStep` skips a row on any node-fetch error, so `ErrRecordUnreadable` (CC11)
-  disappears from the result with no error.
-- An index drop between the existence check and the search in `VectorSearchForTenant` fails the
-  query with "no vector index exists" instead of the scan fallback.
 
 ## Corrections to older claims
 
