@@ -62,8 +62,14 @@ func (vs *VectorSearchStep) Execute(ctx *ExecutionContext) error {
 			continue
 		}
 		nodeAny, err := vs.getNodeFn(ctx.tenantID, sr.NodeID)
+		if errors.Is(err, storage.ErrNodeNotFound) {
+			// Deleted since the search, or another tenant's: not a row.
+			continue
+		}
 		if err != nil {
-			continue // skip nodes that can't be fetched
+			// An unreadable record is not a missing one (CC11): skipping it
+			// gave an answer one row short that looked complete.
+			return fmt.Errorf("VectorSearchStep: fetch node %d: %w", sr.NodeID, err)
 		}
 		node, ok := nodeAny.(*storage.Node)
 		if !ok {

@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Cypher `vector.similarity` query skipped an unreadable record with no error.** When the
+  vector index returned a node whose snapshot record does not decode, the vector step dropped the
+  row and answered with the rest, one row short with no sign of it. The query now fails with
+  `ErrRecordUnreadable`, as `GetNode` and `StreamNodes` do (CC11); over HTTP that is a 500. A node
+  that is not found, deleted since the search or of another tenant, is still skipped.
+
 ## [1.13.1] - 2026-12-15
 
 A security patch with one fix: a Cypher `vector.similarity` query from one tenant read the
