@@ -38,6 +38,9 @@ the same PR as this file.
 | v1.11.0 | 2026-11-06 | `StorageConfig.Ephemeral` (#712), one uniqueness rule per key (#703), 500 on a registry write failure (#706) |
 | v1.11.1 | 2026-11-07 | `DeleteAllNodes` resets counts, tenant ID sets and vectors (#714); no WAL encode without a sink (#715); no bulk-create clone without an observer (#716) |
 | v1.12.0 | 2026-11-07 | Encrypted stores seal `rules.json`, and `Storage.SetEncryption` returns `error` (#721); `lsm` `GetStats` lock-order deadlock (#726) |
+| v1.12.1 | 2026-11-14 | Patch from `release/v1.12.x` (#758): Cypher writes with a property index honour the full `WHERE`, and a parameter has its value in each query segment (GHSA-fjm7-wf5c-2jhh) |
+| v1.13.0 | 2026-11-30 | Cypher follows openCypher null, three-valued logic, `ORDER BY`, `UNWIND` and `WITH ... SKIP/LIMIT`, with two Breaking refusals; an encrypted store refuses a wrong key at open (`keycheck.json`, #779) |
+| v1.13.1 | 2026-12-15 | Security patch (#783): a Cypher `vector.similarity` query reads only the caller's tenant (GHSA-73jr-qf3w-93fx, medium) |
 
 A new embedding consumer, `oit-cyber/mapper` (session `mapper-6b`), drove most of the 2026-10-08
 findings. It pins v1.6.0 and moves to v1.7.0 next.
@@ -63,6 +66,11 @@ or spec before code; **S** a spike.
 4. `v1.4-cypher-merge-update-errors` — `_ =` in `pkg/query/physical_ops_mutate.go`, which only the
    unused `planner.go` reaches. Dead-code hygiene, not a live defect.
 5. `v2.0-cypher-plain-delete-refuses-attached-node` — the v2.0 half of the #655 deprecation.
+6. ~~`v1.4-cypher-vector-tenant-scope`~~ ✅ **DONE 2026-12-15 (#783, released in v1.13.1)** — the
+   `vector.similarity` fast path searched the default tenant's vector index and fetched nodes
+   tenant-blind, so a tenant got the default tenant's nodes (advisory GHSA-73jr-qf3w-93fx). The
+   step and the optimiser now use the caller's tenant. Two follow-ups are unseeded (see
+   "Unseeded gaps").
 
 ### Track S — storage robustness
 
@@ -161,15 +169,23 @@ the ADR's own risk section names. Ranked above Track S items 3+ because each is 
    stability policy).
 3. `v1.4-encryption-envelope-test-cannot-fail` — searches raw text; values are base64.
 4. `v1.4-encryption-key-zeroing` (seeded in #663) — no way to zero the engine key on Close.
-5. **D** `v1.4-encryption-key-check-artefact` (seeded in #723) — an encrypted store that holds no
+5. ~~`v1.4-encryption-key-check-artefact`~~ ✅ **DONE 2026-11-30 (#734 spec, #779, released in
+   v1.13.0)** — an encrypted store writes `keycheck.json`, a random value sealed under its engine,
+   and an open refuses a wrong key (`ErrEncryptionKeyMismatch`) before it creates any WAL or
+   edge-store file. The text below is the original
+   item. **D** (seeded in #723) — an encrypted store that holds no
    ciphertext cannot prove a key at open: with a version 1 `rules.json`, no snapshot and no WAL, a
    wrong key opens and its `Close` writes the snapshot under that key, locking out the right key.
    `TestProbe_WrongKeyOpenThenCloseLocksOutRightKey` (#721) shows it and is skipped. Needs a design
-   (for example a sealed key-check file) and a format version. Next on the critical path.
+   (for example a sealed key-check file) and a format version.
 6. ~~`v1.4-encryption-no-plaintext-test-flake`~~ ✅ **DONE 2026-11-07 (#732)** — snappy in the
    compressed WAL split a marker across a back-reference in about 3% of runs, so the raw search
    missed data that was on disk. The search now also reads the decompressed records, which also
    closes the same blind spot in the leak check.
+7. **D** `v1.4-set-encryption-live-store` (seeded in #735) — `SetEncryption` on a store that holds
+   data can leave a WAL under two keys, a snapshot under the old key, or a plaintext
+   `snapshot.mmap`. Design first: hold writers out across the rewrite, or refuse the call on a
+   store that holds data.
 
 ### Critical path (proposed)
 
@@ -177,7 +193,8 @@ the ADR's own risk section names. Ranked above Track S items 3+ because each is 
 → ~~node-upsert spec~~ (#676) → ~~node upsert~~ (#677, #683, #684) → ~~Track U items 2–3~~
 (#685, #680) → ~~Track U item 4~~ (#692) → ~~`datadir-flock`~~ (#695) → ~~release v1.10.0~~
 (2026-10-22) → ~~release v1.11.0~~ (2026-11-06) → ~~release v1.11.1~~ (2026-11-07) → ~~Track E
-item 2~~ (#721) → ~~release v1.12.0~~ (2026-11-07) → **Track E item 5** (key-check design) → Track W.
+item 2~~ (#721) → ~~release v1.12.0~~ (2026-11-07) → ~~release v1.12.1~~ (2026-11-14) → ~~Track E
+item 5~~ (#779) → ~~release v1.13.0~~ (2026-11-30) → ~~release v1.13.1~~ (2026-12-15) → Track W.
 
 Parallel-safe at any time: the small Track S items and the Ulysses asks.
 
@@ -215,6 +232,14 @@ Two found on 2026-10-22 are not seeded, because no coord session was live. File:
   `compactMu`, so a handler that outlives shutdown can write `snapshot.*` after the directory lock
   is released (#695 now promises one writer per directory).
 - `graphdb-admin backup restore --into` takes no directory lock.
+
+Two found on 2026-12-15 while fixing #783 are not seeded, because no coord session was live. File
+references are in `docs/internals/design/SESSION_HANDOFF_2026-12-15-0137Z.md`, "New gaps":
+
+- `VectorSearchStep` skips a row on any node-fetch error, so `ErrRecordUnreadable` (CC11)
+  disappears from the result with no error.
+- An index drop between the existence check and the search in `VectorSearchForTenant` fails the
+  query with "no vector index exists" instead of the scan fallback.
 
 ## Corrections to older claims
 
