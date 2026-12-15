@@ -69,11 +69,13 @@ or spec before code; **S** a spike.
 6. ~~`v1.4-cypher-vector-tenant-scope`~~ ✅ **DONE 2026-12-15 (#783, released in v1.13.1)** — the
    `vector.similarity` fast path searched the default tenant's vector index and fetched nodes
    tenant-blind, so a tenant got the default tenant's nodes (advisory GHSA-73jr-qf3w-93fx). The
-   step and the optimiser now use the caller's tenant. Two follow-ups, seeded in #787:
+   step and the optimiser now use the caller's tenant. Three follow-ups, seeded in #787:
    `v1.4-vector-step-unreadable-row-skipped` (the step skips a row on any node-fetch error, so
-   `ErrRecordUnreadable` (CC11) disappears with no error) and `v1.4-vector-search-drop-race-error`
-   (an index drop between the existence check and the search fails the query instead of falling
-   back to the scan).
+   `ErrRecordUnreadable` (CC11) disappears with no error; fix in #788),
+   `v1.4-vector-search-drop-race-error` (an index drop between the existence check and the search
+   fails the query instead of falling back to the scan), and **D**
+   `v1.4-vector-rebuild-skips-unreadable-record` (an mmap reopen rebuilds the vector index without
+   a record that does not decode, and says nothing).
 
 ### Track S — storage robustness
 
