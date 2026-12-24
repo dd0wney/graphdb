@@ -1118,7 +1118,7 @@
       "id": "v1.4-vector-demand-check",
       "track": "v1.4",
       "status": "pending",
-      "title": "spike(vector): does any client need GraphDB vector search? Run it after the wiki-graph no-vector-sync follow-up, and before any work on a disk HNSW or int8 vectors. State on 2026-12-24: wiki-graph calls /vector-search in normal use, and its planned follow-up, not built and with no date, removes that. It does not call /v1/retrieve or /hybrid-search. A text search also found vector calls in Ulysses and graphdb-coord, which is not proof of use. For each client find: is the call reached in production, how many vectors, what dimension, how often the store opens, and whether the client could do without. Acceptance: a table per client and one decision, build, defer or drop"
+      "title": "spike(vector): does any client need GraphDB vector search? Run it after the wiki-graph no-vector-sync follow-up, and before any work on a disk HNSW or int8 vectors. State on 2026-12-24: wiki-graph calls /vector-search in normal use, and a change that removes that is built but not merged. It does not call /v1/retrieve or /hybrid-search. A text search also found vector calls in Ulysses and graphdb-coord, which is not proof of use. For each client find: is the call reached in production, how many vectors, what dimension, how often the store opens, and whether the client could do without. Acceptance: a table per client and one decision, build, defer or drop"
     },
     {
       "id": "v1.4-leiden-communities",
