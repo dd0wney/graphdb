@@ -340,7 +340,7 @@ func (gs *GraphStorage) createLiveNodeLocked(tenantID string, labels []string, p
 func (gs *GraphStorage) persistNodeLocked(node *Node) ([]vectorInsertPlan, error) {
 	// Refuse before any index or shard sees the node: the mmap snapshot
 	// cannot record it, and a wrapped length loses it at the next reopen.
-	if err := checkNodeWidths(node.TenantID, node.Labels, node.Properties); err != nil {
+	if err := checkNodeWrite(node.TenantID, node.Labels, node.Properties); err != nil {
 		return nil, err
 	}
 	vectorPlans, err := gs.planNodeVectorInserts(node)
@@ -713,7 +713,7 @@ func (gs *GraphStorage) applyNodePatchLocked(node *Node, set map[string]Value, r
 		p.oldNode = node.Clone()
 	}
 
-	if err := checkPatchWidths(node.Properties, set, remove); err != nil {
+	if err := checkNodePatch(node, set, remove); err != nil {
 		return nodePatch{}, err
 	}
 

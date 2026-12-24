@@ -277,12 +277,12 @@ func (tx *Transaction) validateLocked(reg uniquenessRegistry) error {
 func (tx *Transaction) validateWidthsLocked() error {
 	tenant := effectiveTenantID(tx.tenantID).String()
 	for _, node := range tx.createdNodes {
-		if err := checkNodeWidths(tenant, node.Labels, node.Properties); err != nil {
+		if err := checkNodeWrite(tenant, node.Labels, node.Properties); err != nil {
 			return fmt.Errorf("commit: node %d: %w", node.ID, err)
 		}
 	}
 	for _, edge := range tx.createdEdges {
-		if err := checkEdgeWidths(tenant, edge.Type, edge.Properties); err != nil {
+		if err := checkEdgeWrite(tenant, edge.Type, edge.Properties); err != nil {
 			return fmt.Errorf("commit: edge %d: %w", edge.ID, err)
 		}
 	}
@@ -294,7 +294,7 @@ func (tx *Transaction) validateWidthsLocked() error {
 		if err != nil {
 			return fmt.Errorf("commit: update target %d: %w", nodeID, err)
 		}
-		if err := checkPatchWidths(existing.Properties, props, nil); err != nil {
+		if err := checkNodePatch(existing, props, nil); err != nil {
 			return fmt.Errorf("commit: update of node %d: %w", nodeID, err)
 		}
 	}

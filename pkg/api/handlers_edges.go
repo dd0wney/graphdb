@@ -230,6 +230,9 @@ func (s *Server) createEdge(w http.ResponseWriter, r *http.Request) {
 			s.respondError(w, http.StatusNotFound, "Source or target node not found")
 			return
 		}
+		if s.respondRecordTooLarge(w, err) {
+			return
+		}
 		if errors.Is(err, storage.ErrInvalidEdgeWeight) {
 			s.respondError(w, http.StatusBadRequest, "weight must be a finite number")
 			return
@@ -322,6 +325,9 @@ func (s *Server) updateEdge(w http.ResponseWriter, r *http.Request, edgeID uint6
 	if err := s.graph.PatchEdgeForTenant(edgeID, props, remove, req.Weight, tenantID); err != nil {
 		if errors.Is(err, storage.ErrEdgeNotFound) {
 			s.respondError(w, http.StatusNotFound, "Edge not found")
+			return
+		}
+		if s.respondRecordTooLarge(w, err) {
 			return
 		}
 		if errors.Is(err, storage.ErrWALWriteFailed) {

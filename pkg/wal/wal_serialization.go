@@ -77,8 +77,8 @@ func (w *WAL) readEntry(reader *bufio.Reader) (*Entry, error) {
 	// Bound the allocation before trusting dataLen (security audit H-4).
 	// An oversize length is corruption; ReadAll stops at the last valid
 	// record rather than allocating up to 4 GiB.
-	if dataLen > maxWALRecordSize {
-		return nil, errWALRecordTooLarge
+	if dataLen > MaxRecordSize {
+		return nil, ErrRecordTooLarge
 	}
 
 	// Read data.

@@ -46,7 +46,7 @@ func TestWAL_FilePermissionsOwnerOnly(t *testing.T) {
 }
 
 // TestWAL_OversizeRecordDoesNotAllocate pins security audit finding H-4:
-// a record whose declared DataLen exceeds maxWALRecordSize must be treated
+// a record whose declared DataLen exceeds MaxRecordSize must be treated
 // as corruption, not allocated. A crafted dataLen of 0xFFFFFFFF (~4 GiB)
 // would otherwise OOM-kill the server on every restart.
 //

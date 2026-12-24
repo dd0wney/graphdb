@@ -141,7 +141,7 @@ func (b *Batch) executeCreateEdge(op batchOp) error {
 	// map (a partial apply).
 	// AddEdge checked at queue time, but the caller still owns the property
 	// map and can grow it before Commit.
-	if err := checkEdgeWidths(DefaultTenantID, op.edgeType, op.properties); err != nil {
+	if err := checkEdgeWrite(DefaultTenantID, op.edgeType, op.properties); err != nil {
 		return err
 	}
 	if err := validateEdgeWeight(op.weight); err != nil {
@@ -205,7 +205,7 @@ func (b *Batch) executeUpdateNode(op batchOp, reg uniquenessRegistry) error {
 		oldNode = node.Clone()
 	}
 
-	if err := checkPatchWidths(node.Properties, op.properties, nil); err != nil {
+	if err := checkNodePatch(node, op.properties, nil); err != nil {
 		return err
 	}
 	// A node created with nil properties has no map to merge into.

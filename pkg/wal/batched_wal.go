@@ -134,6 +134,10 @@ func (bw *BatchedWAL) Enqueue(opType OpType, data []byte) *Pending {
 	if err := bw.wal.Poisoned(); err != nil {
 		return FailedPending(err)
 	}
+	// Refused here for the same reason: in the buffer it would fail its batch.
+	if err := checkRecordSize(data); err != nil {
+		return FailedPending(err)
+	}
 
 	doneCh := make(chan error, 1)
 
@@ -265,6 +269,13 @@ func (w *WAL) AppendBatchAtomic(entries []BatchEntry) error {
 	// is written.
 	if w.poisoned != nil {
 		return wrapPoisoned(w.poisoned)
+	}
+	// All entries are checked before the first one is written, because the
+	// batch is all-or-none.
+	for _, entry := range entries {
+		if err := checkRecordSize(entry.Data); err != nil {
+			return err
+		}
 	}
 
 	// start is the LSN counter's value before this batch touches it. Every

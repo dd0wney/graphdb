@@ -1,6 +1,9 @@
 package wal
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 const (
 	// walFilePerm and walDirPerm keep WAL files and directories
@@ -11,16 +14,26 @@ const (
 	walFilePerm = 0o600
 	walDirPerm  = 0o700
 
-	// maxWALRecordSize bounds the data length read from a single WAL
-	// record before allocation (security audit H-4). DataLen is encoded
+	// MaxRecordSize bounds the data length of a single WAL record. The read
+	// path checks it before allocation (security audit H-4). DataLen is encoded
 	// as a uint32, so a corrupted or crafted record can claim up to 4 GiB;
 	// allocating that before the CRC is even checked OOM-kills the server
 	// on every restart (a persistent DoS). A record larger than this cap
 	// is treated as corruption — replay stops at the last valid record,
-	// the same recovery path as a CRC mismatch.
-	maxWALRecordSize = 64 << 20 // 64 MiB
+	// the same recovery path as a CRC mismatch. Every append refuses such a
+	// record for that reason: once written, it hides all records after it.
+	MaxRecordSize = 64 << 20 // 64 MiB
 )
 
-// errWALRecordTooLarge is returned by the read path when a record's
-// declared data length exceeds maxWALRecordSize.
-var errWALRecordTooLarge = errors.New("wal: record data length exceeds maximum")
+// ErrRecordTooLarge is returned when the data length of a record exceeds
+// MaxRecordSize: by an append before anything is written, and by the read path
+// for the length that a record declares.
+var ErrRecordTooLarge = errors.New("wal: record data length exceeds maximum")
+
+// checkRecordSize refuses a record that the read path would refuse.
+func checkRecordSize(data []byte) error {
+	if len(data) > MaxRecordSize {
+		return fmt.Errorf("%w: %d bytes, the limit is %d", ErrRecordTooLarge, len(data), MaxRecordSize)
+	}
+	return nil
+}

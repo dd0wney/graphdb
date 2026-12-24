@@ -187,8 +187,8 @@ func TestWAL_ErrorClassification_Table(t *testing.T) {
 			why:  "wrapping must not change the answer",
 		},
 		{
-			name: "errWALRecordTooLarge",
-			err:  errWALRecordTooLarge,
+			name: "ErrRecordTooLarge",
+			err:  ErrRecordTooLarge,
 			why:  "the header claims a length this package never writes",
 		},
 		{

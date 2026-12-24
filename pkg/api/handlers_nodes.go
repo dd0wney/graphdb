@@ -181,6 +181,9 @@ func (s *Server) createNode(w http.ResponseWriter, r *http.Request) {
 // serves both routes so a rule-name leak fixed in one cannot stay open in the
 // other.
 func (s *Server) respondNodeWriteRefusal(w http.ResponseWriter, err error) bool {
+	if s.respondRecordTooLarge(w, err) {
+		return true
+	}
 	// R4: a missing required rule is a fixed 503, naming only the
 	// caller's own label — never the rule name, never err.Error() from
 	// storage (which would name the rule), and never the required list.
@@ -341,6 +344,9 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request, nodeID uint6
 		// channel. Only true storage errors should 500.
 		if errors.Is(err, storage.ErrNodeNotFound) {
 			s.respondError(w, http.StatusNotFound, "Node not found")
+			return
+		}
+		if s.respondRecordTooLarge(w, err) {
 			return
 		}
 		var uniqueErr *storage.UniqueConstraintError

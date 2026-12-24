@@ -104,6 +104,9 @@ func (w *WAL) Append(opType OpType, data []byte) (uint64, error) {
 	if w.poisoned != nil {
 		return 0, wrapPoisoned(w.poisoned)
 	}
+	if err := checkRecordSize(data); err != nil {
+		return 0, err
+	}
 
 	// Check for LSN overflow (CRITICAL: prevents wraparound).
 	//
@@ -278,7 +281,7 @@ func (w *WAL) ReadAll() ([]*Entry, error) {
 //     classification total rather than because the loop needs it.
 //   - io.ErrUnexpectedEOF — a short read inside a record. The writer never
 //     finished it, so nothing beyond that point was ever durable.
-//   - errWALRecordTooLarge — the header claims a length this package never
+//   - ErrRecordTooLarge — the header claims a length this package never
 //     writes. readEntry rejects it before it allocates.
 //
 // An error that arrives from the vfs driver never belongs here. A driver
@@ -287,7 +290,7 @@ func (w *WAL) ReadAll() ([]*Entry, error) {
 //
 // wal_device_error_test.go holds the table that pins every row of this list and
 // of the classification below.
-var walDataErrors = []error{io.EOF, io.ErrUnexpectedEOF, errWALRecordTooLarge}
+var walDataErrors = []error{io.EOF, io.ErrUnexpectedEOF, ErrRecordTooLarge}
 
 // isResourceError reports whether a read stopped because the reader could not
 // obtain something it needed, rather than because the data was bad or ended.
