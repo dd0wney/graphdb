@@ -43,6 +43,7 @@ the same PR as this file.
 | v1.13.1 | 2026-12-15 | Security patch (#783): a Cypher `vector.similarity` query reads only the caller's tenant (GHSA-73jr-qf3w-93fx, medium) |
 | v1.14.0 | 2026-12-15 | Cypher follows openCypher for `RETURN ... LIMIT 0` (#789), `SKIP`/`LIMIT` repeats and order (#790) and null in `MERGE` and `CREATE` (#791), three Breaking changes; a `vector.similarity` query fails on an unreadable record (#788); `query.Query.Limit` is `*int`. Tag on `4b92eec`, documents #793 |
 | v1.15.0 | 2026-12-24 | A Cypher string literal keeps text that is not ASCII (#797); an aggregate takes any expression as its argument (#796); two Breaking changes. Tag on `e80fb79`, documents #799 |
+| v1.16.0 | 2026-12-24 | REST stores a string in full, and a node or edge that replay cannot read is refused (#802); `POST /query` keeps white space and ends a `//` comment at its line (#800); two Breaking changes. Tag on `ab06b3a`, documents #804 |
 
 A new embedding consumer, `oit-cyber/mapper` (session `mapper-6b`), drove most of the 2026-10-08
 findings. It pins v1.6.0 and moves to v1.7.0 next.
@@ -65,7 +66,7 @@ or spec before code; **S** a spike.
    variable (`pkg/query/executor.go`), so a misspelled name after `WITH` writes or matches nothing
    with no error.
 3. `v1.4-query-sanitizer-skip-literals`, `v1.4-traverse-truncation-header-alias` — Ulysses asks. The
-   white-space half of the first is done (#800, unreleased). The other half, a refused pattern such as
+   white-space half of the first is done (#800, released in v1.16.0). The other half, a refused pattern such as
    `file:` inside a literal, needs the user's decision.
 3a. `v1.4-cypher-anonymous-start-node-no-rows` — a silent wrong answer in common Cypher:
    `MATCH ()-[r]->() RETURN r` gives 0 rows, because `matchPath` (`pkg/query/match_path.go`) looks
@@ -134,7 +135,7 @@ or spec before code; **S** a spike.
    then `mu`, while `flush` and `compact` take them in the opposite order, so a `GetStats` during a
    flush could deadlock. Found while labelling the snare lock rule's findings (see "Static analysis
    with snare" below); snare's lock-order rule now reports it before #726 and nothing after.
-11. ~~`v1.4-rest-string-value-truncated`~~ ✅ **DONE 2026-12-24 (#802)** — a REST write cut a
+11. ~~`v1.4-rest-string-value-truncated`~~ ✅ **DONE 2026-12-24 (#802, released in v1.16.0)** — a REST write cut a
    string at 10,000 bytes. The same PR closed a second loss that its review found: the WAL wrote a
    record above 64 MiB that replay refuses, and a crash then lost it and every later write. Such a
    write is now refused (`storage.ErrRecordTooLarge`, 413). The HTML escaping of REST text is a
@@ -239,6 +240,19 @@ Gated on a measurement, so not seeded: Roaring bitmaps (a profile that shows the
 cost) and personalised PageRank (a retrieval test that shows a better answer than the present
 expansion). Out of scope by the user's decision: worst-case optimal joins and MVCC.
 
+### Track G — traversal and graph retrieval over HTTP (added 2026-12-24)
+
+Findings of the obsidian-wiki session, measured on a v1.14.0 server with 2,943 nodes and 200 questions,
+and each confirmed in the code at `ab06b3a`. The first three give a wrong answer with a 200.
+
+1. **D** `v1.4-tenant-registry-persistence` — tenants, quotas and suspensions are lost at a restart.
+2. `v1.4-traverse-breadth-first` — `/traverse` loses nodes with no sign.
+3. `v1.4-retrieve-documented-defaults` — without options, `/v1/retrieve` orders by node ID.
+4. `v1.4-search-index-definitions-persist` — after item 1.
+5. `v1.4-fulltext-any-word-bm25` — its test set is also the measurement that gates personalised
+   PageRank in Track X.
+6. `v1.4-traverse-property-projection`, `v1.4-input-filter-refuses-search-text`.
+
 ### Critical path (proposed)
 
 ~~`implicit-grouping`~~ (#664) → ~~`lock-panic-safety`~~ (#665) → ~~release v1.8.0~~ (2026-10-21)
@@ -247,9 +261,9 @@ expansion). Out of scope by the user's decision: worst-case optimal joins and MV
 (2026-10-22) → ~~release v1.11.0~~ (2026-11-06) → ~~release v1.11.1~~ (2026-11-07) → ~~Track E
 item 2~~ (#721) → ~~release v1.12.0~~ (2026-11-07) → ~~release v1.12.1~~ (2026-11-14) → ~~Track E
 item 5~~ (#779) → ~~release v1.13.0~~ (2026-11-30) → ~~release v1.13.1~~ (2026-12-15) → ~~release v1.14.0~~
-(2026-12-15) → ~~release v1.15.0~~ (2026-12-24) → release v1.16.0 (the REST and WAL data-loss fixes
-and #800 are unreleased) → Track C item 3a → Track X item 1
-→ Track W.
+(2026-12-15) → ~~release v1.15.0~~ (2026-12-24) → ~~release v1.16.0~~ (2026-12-24)
+→ Track C item 3a → Track G items 1–3
+→ Track X item 1 → Track W.
 
 Parallel-safe at any time: the small Track S items and the Ulysses asks.
 

@@ -1125,6 +1125,48 @@
       "track": "v1.4",
       "status": "pending",
       "title": "feat(algorithms): Leiden community detection. Only label propagation exists, which gives less stable groups, and the comment on AlgorithmRequest (pkg/api/types.go) names louvain, which no code implements. CalculateModularity can measure the result. Acceptance: tenant-scoped, stops on a cancelled context, a fixed seed gives a fixed result, every community is connected, modularity not below label propagation on the test graphs"
+    },
+    {
+      "id": "v1.4-tenant-registry-persistence",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "fix(api): the tenant registry is in memory only (tenant.NewTenantStore, pkg/api/server_init.go; pkg/tenant has no save or load), so a restart loses every tenant but the default one. The data stay on disk, and each request for them answers 403 until an administrator creates the tenant again. Quotas and status are lost too: a suspended default tenant comes back active, because NewTenantStore creates it as active. Design first: where the registry lives (a file with its own version field beside rules.json, sealed for an encrypted store), and what a start does with tenant data that has no registry entry. Acceptance: tenants, status and quotas survive a clean stop and kill -9, and a suspended tenant stays suspended"
+    },
+    {
+      "id": "v1.4-traverse-breadth-first",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "fix(api): POST /traverse loses nodes with no sign. The handler says BFS, but traverseFromWithContext (pkg/api/handlers_algorithms_traversal.go) recurses depth-first with one visited set, so a node first reached by a long path keeps that depth and its neighbours are never read. A consumer measured 310 nodes at depth 3 where a search by level finds 1,244. The same function skips a node or an edge list that it cannot read, ErrRecordUnreadable included. Acceptance: every node within max_depth hops is returned, for the three directions and with an edge type filter, checked against a reference search on random graphs; an unreadable record is an error or a flag; the 10,000-node cap and its flag stay. The changelog must say that answers grow"
+    },
+    {
+      "id": "v1.4-retrieve-documented-defaults",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "fix(api): /v1/retrieve without options does not use its documented defaults. The handler (pkg/api/handlers_retrieve.go) leaves a missing alpha, beta or max_hops at 0, and applyDefaults (pkg/retrieval/retrieval.go) replaces only values below 0, although its comment says zero. So the request has 0 hops, every score is 0, and the order is the node ID order. The README example sends no alpha and no beta. A consumer measured the right page first in 7 percent of 200 questions, and in about 50 percent with alpha 0.7, beta 0.3 and max_hops 2. max_hops is a plain int, so make it a pointer: 0 is a valid choice (seeds only). Acceptance: a request without options equals the same request with the documented values, and an explicit 0 still means 0"
+    },
+    {
+      "id": "v1.4-search-index-definitions-persist",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "feat(search): the full-text and LSA indexes are lost at a restart. An index built with POST /search/index or POST /hybrid-search/lsa-index is in memory only; the environment bootstrap (bootstrapIndexesFromEnv, pkg/api/server_init.go) covers full text for the default tenant only. /v1/retrieve then answers 200 with no documents, and the only sign is the flag no-lsa-index. Store the definition (tenant, labels, properties) and rebuild at the start, or store the index; a consumer measured about 2 s to build both for 2,943 nodes. Depends on the tenant registry for tenants other than the default one. Acceptance: the same query gives the same answer after a restart, and a query during a rebuild says so"
+    },
+    {
+      "id": "v1.4-fulltext-any-word-bm25",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "feat(search): rank full-text results with any word and BM25. SearchTopK (pkg/search/fulltext_search.go) keeps only nodes that hold every word of the query, how and do included, and the score has no correction for long texts. A consumer measured, on 200 questions, the right page in the first ten for 32 percent, and for 95 percent with any word plus BM25; any word alone made the first place of /v1/retrieve worse, so do both together. Then look at HardNodeCap = 50 (pkg/retrieval/retrieval.go): seeds can take 30 from each search, which leaves almost no place for neighbours. The questions were page descriptions, which favour key words, so measure on natural questions too. Decide if POST /search changes or gets an option. Acceptance: a test set in the repository, numbers before and after, and no stale document lengths after an update or a delete"
+    },
+    {
+      "id": "v1.4-traverse-property-projection",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "feat(api): let a caller of /traverse name the properties it wants. A walk returns every property of each node, vectors included: a consumer measured 0.2 MB and 17 ms with plain nodes, and 2.8 MB and 59 ms with one vector of 200 numbers on each node. Acceptance: an optional list of property names, no change without it, and the same option on the Go, Python and TypeScript clients"
+    },
+    {
+      "id": "v1.4-input-filter-refuses-search-text",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "fix(api): the input filter (pkg/api/middleware/input_validation.go) answers 400 to a question that holds a path such as dot-dot-slash on /v1/retrieve, /hybrid-search and /search. /nodes, /edges and /algorithms are excluded already for that reason. Check first what the filter protects on each route: these bodies are search text and reach no file path. Related: v1.4-query-sanitizer-skip-literals. Acceptance: each excluded route has a test that such text is only searched for, and the filter stays on every other route"
     }
   ],
   "deps": [
@@ -1203,6 +1245,10 @@
     {
       "from": "v1.4-vector-index-rebuild-on-open",
       "to": "v1.4-vector-demand-check"
+    },
+    {
+      "from": "v1.4-search-index-definitions-persist",
+      "to": "v1.4-tenant-registry-persistence"
     }
   ]
 }
