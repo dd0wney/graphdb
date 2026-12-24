@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/dd0wney/graphdb/pkg/storage"
 )
@@ -79,21 +80,9 @@ func (ac *AggregationComputer) buildGroupKey(binding *BindingSet, groupByExprs [
 
 // parseGroupKey extracts individual values from a group key
 func (ac *AggregationComputer) parseGroupKey(key string) []any {
-	// Split by separator
-	parts := make([]string, 0)
-	current := ""
-
-	for i := 0; i < len(key); i++ {
-		if key[i] == groupKeySeparator[0] {
-			parts = append(parts, current)
-			current = ""
-		} else {
-			current += string(key[i])
-		}
-	}
-
-	if current != "" {
-		parts = append(parts, current)
+	parts := strings.Split(key, groupKeySeparator)
+	if last := len(parts) - 1; parts[last] == "" {
+		parts = parts[:last] // no key, or an empty last value
 	}
 
 	// Convert to any slice

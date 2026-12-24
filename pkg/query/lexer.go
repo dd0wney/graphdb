@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Lexer tokenizes a query string
@@ -218,41 +219,47 @@ func (l *Lexer) readNumber() (Token, error) {
 func (l *Lexer) readString() (Token, error) {
 	start := l.pos
 	startCol := l.column
-	// An unterminated string is reported where it opens, because the end of
-	// the input is a poor place to look for a missing quote.
 	startLine := l.line
+	// A fault is reported where the string opens, because the end of the input
+	// is a poor place to look for a missing quote.
+	fail := func(message string) (Token, error) {
+		return Token{}, &SyntaxError{Message: message, Token: l.input[start : start+1], Line: startLine, Column: startCol}
+	}
 	quote := l.advance()
 
-	value := ""
+	// Bytes are copied in runs, never one at a time: a byte is not a character,
+	// and string(b) for the first byte of 'é' is 'Ã'. A literal with no escape
+	// is a slice of the query and is not copied.
+	var unescaped strings.Builder
+	run := l.pos // start of the bytes not yet in unescaped
 	for l.pos < len(l.input) && l.peek() != quote {
-		if l.peek() == '\\' {
-			l.advance()
-			if l.pos >= len(l.input) {
-				return Token{}, &SyntaxError{Message: "unterminated string", Token: l.input[start : start+1], Line: startLine, Column: startCol}
-			}
-			// Handle escape sequences
-			switch l.peek() {
-			case 'n':
-				value += "\n"
-			case 't':
-				value += "\t"
-			case 'r':
-				value += "\r"
-			case '\\':
-				value += "\\"
-			case quote:
-				value += string(quote)
-			default:
-				value += string(l.peek())
-			}
-			l.advance()
-		} else {
-			value += string(l.advance())
+		if l.advance() != '\\' {
+			continue
+		}
+		if l.pos >= len(l.input) {
+			return fail("unterminated string")
+		}
+		unescaped.WriteString(l.input[run : l.pos-1])
+		// The character after the backslash starts the next run and stands for
+		// itself, unless it names a control character.
+		run = l.pos
+		if i := strings.IndexByte("ntr", l.advance()); i >= 0 {
+			unescaped.WriteByte("\n\t\r"[i])
+			run++
 		}
 	}
 
 	if l.pos >= len(l.input) {
-		return Token{}, &SyntaxError{Message: "unterminated string", Token: l.input[start : start+1], Line: startLine, Column: startCol}
+		return fail("unterminated string")
+	}
+
+	value := l.input[run:l.pos]
+	if unescaped.Len() > 0 {
+		unescaped.WriteString(value)
+		value = unescaped.String()
+	}
+	if !utf8.ValidString(value) {
+		return fail("string is not valid UTF-8")
 	}
 
 	l.advance() // Closing quote

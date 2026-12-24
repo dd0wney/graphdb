@@ -167,6 +167,7 @@ func TestAggregateArgument_ColumnNames(t *testing.T) {
 		{"max(abs(p.v))", []string{"MAX(abs(p.v))"}},
 		{`collect("a'b" = g)`, []string{`COLLECT('a\'b' = g)`}},
 		{`collect('a\'b'=g)`, []string{`COLLECT('a\'b'=g)`}},
+		{`collect('été'), collect('é' = g)`, []string{`COLLECT('été')`, `COLLECT('é' = g)`}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.items, func(t *testing.T) {
