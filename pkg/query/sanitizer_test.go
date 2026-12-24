@@ -241,53 +241,23 @@ func TestSanitizeQuery_Length(t *testing.T) {
 	}
 }
 
-// TestSanitizeQuery_NormalizesWhitespace tests that excessive whitespace is normalized
-func TestSanitizeQuery_NormalizesWhitespace(t *testing.T) {
-	tests := []struct {
-		name     string
-		query    string
-		expected string
-	}{
-		{
-			name:     "Single spaces preserved",
-			query:    "MATCH (n) RETURN n",
-			expected: "MATCH (n) RETURN n",
-		},
-		{
-			name:     "Multiple spaces normalized",
-			query:    "MATCH    (n)    RETURN    n",
-			expected: "MATCH (n) RETURN n",
-		},
-		{
-			name:     "Newlines normalized",
-			query:    "MATCH (n)\nWHERE n.age > 30\nRETURN n",
-			expected: "MATCH (n) WHERE n.age > 30 RETURN n",
-		},
-		{
-			name:     "Tabs normalized",
-			query:    "MATCH\t(n)\tRETURN\tn",
-			expected: "MATCH (n) RETURN n",
-		},
-		{
-			name:     "Mixed whitespace normalized",
-			query:    "MATCH  \n\t  (n)  \t\n  RETURN   n",
-			expected: "MATCH (n) RETURN n",
-		},
-		{
-			name:     "Leading/trailing whitespace trimmed",
-			query:    "  MATCH (n) RETURN n  ",
-			expected: "MATCH (n) RETURN n",
-		},
+// The sanitizer turned every run of white space into one space, in the whole
+// text. That changed string literals, put the text after a // comment into the
+// comment, and moved every parse error to line 1. The lexer skips white space by
+// itself, so the text must come back as it is, but for its two ends.
+func TestSanitizeQuery_KeepsWhitespace(t *testing.T) {
+	tests := []struct{ name, query, want string }{
+		{"spaces", "MATCH    (n)    RETURN    n", "MATCH    (n)    RETURN    n"},
+		{"literal", "RETURN 'a  b\t\n c' AS r", "RETURN 'a  b\t\n c' AS r"},
+		{"blank lines", "RETURN 'a\r\n\n\nb' AS r", "RETURN 'a\r\n\n\nb' AS r"},
+		{"comment", "RETURN 1 AS r // note\nLIMIT 0", "RETURN 1 AS r // note\nLIMIT 0"},
+		{"ends", " \n\t MATCH (n)\nRETURN n \n", "MATCH (n)\nRETURN n"},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sanitized, err := SanitizeQuery(tt.query)
-			if err != nil {
-				t.Errorf("Unexpected error: %v", err)
-			}
-			if sanitized != tt.expected {
-				t.Errorf("Expected '%s', got '%s'", tt.expected, sanitized)
+			got, err := SanitizeQuery(tt.query)
+			if err != nil || got != tt.want {
+				t.Errorf("SanitizeQuery(%q) = %q, %v, want %q", tt.query, got, err, tt.want)
 			}
 		})
 	}
@@ -312,9 +282,8 @@ func TestSanitizeQuery_PreservesValidSQL(t *testing.T) {
 			if err != nil {
 				t.Errorf("Valid query rejected: %v", err)
 			}
-			// Should preserve the query (minus whitespace normalization)
-			if len(sanitized) == 0 {
-				t.Error("Sanitized query should not be empty")
+			if sanitized != query {
+				t.Errorf("got %q, want the query as it is", sanitized)
 			}
 		})
 	}

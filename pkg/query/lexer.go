@@ -268,7 +268,7 @@ func (l *Lexer) readString() (Token, error) {
 		Type:   TokenString,
 		Value:  value,
 		Pos:    start,
-		Line:   l.line,
+		Line:   startLine,
 		Column: startCol,
 	}, nil
 }

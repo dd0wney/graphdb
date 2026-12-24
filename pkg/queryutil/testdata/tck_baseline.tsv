@@ -600,8 +600,8 @@ WithOrderBy3	[8] Fail on sorting by any number of undefined variables in any pos
 WithOrderBy4	[10] Sort by a non-projected expression containing an alias of a projected expression containing the variable shadowed by the alias	no-parse
 WithOrderBy4	[11] Sort by an aggregate projection	no-parse
 WithOrderBy4	[12] Sort by an aliased aggregate projection	no-parse
-WithOrderBy4	[13] Fail on sorting by a non-projected aggregation on a variable	no-parse
-WithOrderBy4	[14] Fail on sorting by a non-projected aggregation on an expression	no-parse
+WithOrderBy4	[13] Fail on sorting by a non-projected aggregation on a variable	error-at-parse
+WithOrderBy4	[14] Fail on sorting by a non-projected aggregation on an expression	error-at-parse
 WithOrderBy4	[15] Sort by an aliased aggregate projection does allow subsequent matching	no-parse
 WithOrderBy4	[16] Handle constants and parameters inside an order by item which contains an aggregation expression	no-parse
 WithOrderBy4	[17] Handle projected variables inside an order by item which contains an aggregation expression	no-parse

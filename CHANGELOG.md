@@ -12,6 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Breaking: `POST /query` changed the white space of the query text.** Every run of spaces, tabs
+  and newlines became one space before the parse, with three effects, the first two with no error:
+  - A string literal lost its white space: `CREATE (:Note {body: 'a  b'})` stored `a b`. It now
+    stores the text as written. A value stored before does not change, and the same literal no
+    longer finds it.
+  - A `//` comment took the rest of the query, not the rest of its line. The clauses after it were
+    ignored: a `WHERE` or a `LIMIT` had no effect, and a query that starts with a comment did
+    nothing and answered `affected: 1`. A comment now ends at its line. **Check any query that has a
+    comment before its last line, because its later clauses now run**, a `DELETE` or a `SET`
+    included. A query with a syntax error in those clauses is now refused.
+  - A syntax error always said line 1. It now names the line and the column, counted from the first
+    character of the query that is not white space. The column counts bytes.
+
+  Every client of `POST /query` had this fault, the Go client included. The CLI, the TUI and a Go
+  program that embeds the engine did not, and neither did a parameter.
 - **Breaking: a Cypher string literal corrupted every character outside ASCII.** The lexer read a
   literal byte by byte, so `CREATE (:City {name: 'Zürich'})` stored `ZÃ¼rich`, and
   `WHERE c.name = 'Zürich'` did not find a name that REST, GraphQL or a parameter had stored
