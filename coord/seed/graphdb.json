@@ -182,7 +182,25 @@
       "id": "v1.4-query-sanitizer-skip-literals",
       "track": "v1.4",
       "status": "pending",
-      "title": "query: the query-text sanitizer (pkg/query/sanitizer.go) refuses data: and file: (:36, :38) and collapses whitespace (:76) over the whole text, string literals included. Run both on non-literal tokens only, so a literal keeps its exact text. Ulysses priority 5 of 5: it binds every string and gets nothing from this. Lines read at ac4f79f. Acceptance: a literal with file: and two spaces comes back byte for byte, the refusal still fires outside a literal, seen red first"
+      "title": "query: the query-text sanitizer (pkg/query/sanitizer.go) refuses data: and file: (:36, :38) and collapses whitespace (:76) over the whole text, string literals included. Run both on non-literal tokens only, so a literal keeps its exact text. Ulysses priority 5 of 5: it binds every string and gets nothing from this. Lines read at ac4f79f. The same collapse turns a newline into a space, so a // comment swallows the rest of the query: RETURN 1 AS r // note, newline, LIMIT 0 answered one row over HTTP, and a comment before the last clause is a 400 (probed at 08d620f). Acceptance: a literal with file: and two spaces comes back byte for byte, a // comment ends at its newline, the refusal still fires outside a literal, seen red first"
+    },
+    {
+      "id": "v1.4-rest-string-value-truncated",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "api: a REST write cuts a string property at 10000 bytes and answers 201 with no sign of it. SanitizeStringValue (pkg/storage/sanitizer.go:28, through SanitizePropertyMap in pkg/api/handler_helper.go:302) does s[:MaxPropertyValueLength] after HTML escaping. Probed at 08d620f: POST /nodes with 12000 x stored 10000 bytes; a value of two-byte characters was cut inside one and stored as invalid UTF-8. A bound Cypher parameter has no such cut. Refuse a value over the limit with a 400 that names the property and the limit, or remove the limit; never store a part. Decide it with v1.4-rest-property-encoding-rule, which owns the escaping in the same function: Ulysses must hear first. Acceptance: no write stores a value other than the one sent without an error, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-string-functions-bytes",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: size, length and substring work on bytes, not characters (pkg/query/functions_string.go, fnSize and fnSubstring, read at 08d620f). For a string of one two-byte character size is 2 and substring(s, 0, 1) is invalid UTF-8; openCypher counts characters. substring also panics on a negative length, substring('abc', 1, -1), and on a length that overflows start + length: the executor recovers and /query answers 500. openCypher refuses a negative length. Acceptance: characters are counted, no result is invalid UTF-8, a bad start or length is a client error, seen red first"
+    },
+    {
+      "id": "v1.4-cypher-duplicate-column-names",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: two RETURN items with one column name share one key of the row map, so the first value is lost with no error. Probed at 08d620f: RETURN p.v + 1, p.v + 2 gives two columns <expr>; abs(p.v), abs(p.w) two columns abs(...); 1, 2 two columns <invalid>; p.v AS a, p.w AS a two columns a; each row holds the last value only. buildColumnName is in pkg/query/executor_results.go. openCypher names an unaliased column after its text and refuses a repeated name (ColumnNameConflict). #796 adds sourceText in parser_clauses.go for an aggregate argument; use it for every item. A column name is what a client reads, so list the change as Breaking. Acceptance: no RETURN loses a value in silence, seen red first"
     },
     {
       "id": "v1.4-cypher-value-conversion",
