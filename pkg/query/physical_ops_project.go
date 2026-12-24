@@ -258,9 +258,12 @@ func (o *AggregateOperator) Open(ctx *ExecutionContext) error {
 	origResults := ctx.results
 	ctx.results = allInputs
 
-	groupedResults := computer.ComputeGroupedAggregates(ctx, o.Items, groupBy)
+	groupedResults, err := computer.ComputeGroupedAggregates(ctx, o.Items, groupBy)
 
 	ctx.results = origResults
+	if err != nil {
+		return err
+	}
 
 	// Convert map[string]any results back to BindingSets
 	o.results = make([]*BindingSet, 0, len(groupedResults))

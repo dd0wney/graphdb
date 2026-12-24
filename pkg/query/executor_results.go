@@ -33,10 +33,7 @@ func buildColumnName(item *ReturnItem) string {
 	}
 
 	if item.Aggregate != "" {
-		if item.Expression != nil {
-			return fmt.Sprintf("%s(%s)", item.Aggregate, exprColumnName(item.Expression))
-		}
-		return fmt.Sprintf("%s(*)", item.Aggregate)
+		return fmt.Sprintf("%s(%s)", item.Aggregate, item.argumentText())
 	}
 
 	if item.ValueExpr != nil {
@@ -57,10 +54,6 @@ func buildColumnName(item *ReturnItem) string {
 
 // buildResultSet builds the final result set
 func (e *Executor) buildResultSet(ctx *ExecutionContext, returnClause *ReturnClause, limit *int, skip int) (*ResultSet, error) {
-	if err := checkAggregateInputs(ctx, returnClause.Items); err != nil {
-		return nil, err
-	}
-
 	if err := checkOrderByExpressions(returnClause); err != nil {
 		return nil, err
 	}
@@ -74,7 +67,10 @@ func (e *Executor) buildResultSet(ctx *ExecutionContext, returnClause *ReturnCla
 	// Aggregates with no key: one row over all bindings. SKIP and LIMIT still
 	// apply to that row, so SKIP 1 or LIMIT 0 keeps none.
 	if hasAggregates(returnClause.Items) {
-		resultSet := e.buildAggregateResultSet(ctx, returnClause)
+		resultSet, err := e.buildAggregateResultSet(ctx, returnClause)
+		if err != nil {
+			return nil, err
+		}
 		e.applyPostProcessing(resultSet, returnClause, limit, skip, false)
 		return resultSet, nil
 	}
@@ -110,39 +106,18 @@ func hasOrderByExpression(orderBy []*OrderByItem) bool {
 	return false
 }
 
-// checkAggregateInputs refuses sum, avg, min or max of a node or a
-// relationship. They have no numeric value, and the helpers silently gave 0,
-// null or an arbitrary entity; count and collect of an entity are defined.
-func checkAggregateInputs(ctx *ExecutionContext, items []*ReturnItem) error {
-	for _, item := range items {
-		switch item.Aggregate {
-		case "SUM", "AVG", "MIN", "MAX":
-		default:
-			continue
-		}
-		if item.Expression == nil || item.Expression.Property != "" {
-			continue
-		}
-		for _, binding := range ctx.results {
-			switch binding.bindings[item.Expression.Variable].(type) {
-			case *storage.Node, *storage.Edge, []*storage.Edge:
-				return fmt.Errorf("%s(%s): a node or relationship has no value to aggregate; aggregate one of its properties",
-					strings.ToLower(item.Aggregate), item.Expression.Variable)
-			}
-		}
-	}
-	return nil
-}
-
 // buildAggregateResultSet builds results for aggregate queries without GROUP BY
-func (e *Executor) buildAggregateResultSet(ctx *ExecutionContext, returnClause *ReturnClause) *ResultSet {
+func (e *Executor) buildAggregateResultSet(ctx *ExecutionContext, returnClause *ReturnClause) (*ResultSet, error) {
 	resultSet := &ResultSet{
 		Columns: make([]string, 0),
 		Rows:    make([]map[string]any, 0),
 	}
 
 	computer := &AggregationComputer{}
-	aggregateResult := computer.ComputeAggregates(ctx, returnClause.Items)
+	aggregateResult, err := computer.ComputeAggregates(ctx, returnClause.Items)
+	if err != nil {
+		return nil, err
+	}
 
 	// Build columns
 	for _, item := range returnClause.Items {
@@ -152,7 +127,7 @@ func (e *Executor) buildAggregateResultSet(ctx *ExecutionContext, returnClause *
 	// Add single row with aggregate results
 	resultSet.Rows = append(resultSet.Rows, aggregateResult)
 	resultSet.Count = 1
-	return resultSet
+	return resultSet, nil
 }
 
 // buildGroupedResultSet groups the bindings and computes the aggregates of
@@ -199,7 +174,10 @@ func (e *Executor) buildGroupedResultSet(ctx *ExecutionContext, returnClause *Re
 	}
 
 	for _, g := range order {
-		row := computer.ComputeAggregates(ctx.aggregationContext(g.members), returnClause.Items)
+		row, err := computer.ComputeAggregates(ctx.aggregationContext(g.members), returnClause.Items)
+		if err != nil {
+			return nil, err
+		}
 		keyRow, err := e.buildRow(g.first, keyItems, keyCols, computer)
 		if err != nil {
 			return nil, err

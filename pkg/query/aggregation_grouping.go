@@ -7,7 +7,7 @@ import (
 )
 
 // ComputeGroupedAggregates computes aggregates for each group
-func (ac *AggregationComputer) ComputeGroupedAggregates(ctx *ExecutionContext, returnItems []*ReturnItem, groupByExprs []*PropertyExpression) []map[string]any {
+func (ac *AggregationComputer) ComputeGroupedAggregates(ctx *ExecutionContext, returnItems []*ReturnItem, groupByExprs []*PropertyExpression) ([]map[string]any, error) {
 	// Group results by the specified properties
 	groups := ac.groupResults(ctx, groupByExprs)
 
@@ -15,7 +15,10 @@ func (ac *AggregationComputer) ComputeGroupedAggregates(ctx *ExecutionContext, r
 	results := make([]map[string]any, 0, len(groups))
 
 	for groupKey, groupBindings := range groups {
-		row := ac.ComputeAggregates(ctx.aggregationContext(groupBindings), returnItems)
+		row, err := ac.ComputeAggregates(ctx.aggregationContext(groupBindings), returnItems)
+		if err != nil {
+			return nil, err
+		}
 
 		// Add the group-by values to the row
 		groupValues := ac.parseGroupKey(groupKey)
@@ -29,7 +32,7 @@ func (ac *AggregationComputer) ComputeGroupedAggregates(ctx *ExecutionContext, r
 		results = append(results, row)
 	}
 
-	return results
+	return results, nil
 }
 
 // groupResults groups execution context results by the specified properties

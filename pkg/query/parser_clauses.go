@@ -199,6 +199,41 @@ func isAggregateFunction(name string) bool {
 	}
 }
 
+// setExpression stores a parsed expression. A property or a bare variable goes
+// in Expression, which the result-building code reads, and any other form in
+// ValueExpr. No form may be dropped: the static checks and the executor see
+// only what the item holds.
+func (item *ReturnItem) setExpression(expr Expression) {
+	if propExpr, ok := expr.(*PropertyExpression); ok {
+		item.Expression = propExpr
+		return
+	}
+	item.ValueExpr = expr
+}
+
+// sourceText writes tokens back as query text, with one space where the query
+// had white space. A token does not hold its quotes or its "$", so both are put
+// back: without them collect(g), collect('g') and collect($g) get one name.
+func sourceText(tokens []Token) string {
+	var b strings.Builder
+	for i, tok := range tokens {
+		text := tok.Value
+		switch tok.Type {
+		case TokenString:
+			text = "'" + stringEscaper.Replace(tok.Value) + "'"
+		case TokenParameter:
+			text = "$" + tok.Value
+		}
+		if i > 0 && tok.Pos > tokens[i-1].end {
+			b.WriteByte(' ')
+		}
+		b.WriteString(text)
+	}
+	return b.String()
+}
+
+var stringEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
 // parseReturnItem parses a single return item
 func (p *Parser) parseReturnItem() (*ReturnItem, error) {
 	item := &ReturnItem{}
@@ -209,13 +244,13 @@ func (p *Parser) parseReturnItem() (*ReturnItem, error) {
 		funcName := p.advance().Value // consume function name
 		p.advance()                   // consume (
 
-		expr, err := p.parsePrimaryExpression()
+		start := p.pos
+		expr, err := p.parseExpression()
 		if err != nil {
 			return nil, err
 		}
-		if propExpr, ok := expr.(*PropertyExpression); ok {
-			item.Expression = propExpr
-		}
+		item.setExpression(expr)
+		item.argText = sourceText(p.tokens[start:p.pos])
 
 		if _, err := p.expect(TokenRightParen); err != nil {
 			return nil, err
@@ -230,13 +265,7 @@ func (p *Parser) parseReturnItem() (*ReturnItem, error) {
 			return nil, err
 		}
 
-		// If the result is a simple PropertyExpression, store it in Expression
-		// for backward compatibility with the existing result-building pipeline.
-		if propExpr, ok := expr.(*PropertyExpression); ok {
-			item.Expression = propExpr
-		} else {
-			item.ValueExpr = expr
-		}
+		item.setExpression(expr)
 	}
 
 	// AS alias (optional)

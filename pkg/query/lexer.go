@@ -47,6 +47,7 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			return nil, err
 		}
 
+		token.end = l.pos
 		if token.Type != TokenEOF {
 			l.tokens = append(l.tokens, token)
 		}

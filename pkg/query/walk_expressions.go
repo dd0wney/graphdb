@@ -135,14 +135,9 @@ func walkVariable(clause, variable, property string, visit func(string, Expressi
 
 func walkReturnItems(clause string, items []*ReturnItem, visit func(string, Expression)) {
 	for _, item := range items {
-		// ValueExpr takes precedence over Expression, as in the executor. An
-		// aggregate keeps its argument in Expression and its name in
-		// Aggregate: it is not a FunctionCallExpression.
-		if item.ValueExpr != nil {
-			walkExpression(clause, item.ValueExpr, visit)
-		} else if item.Expression != nil {
-			walkExpression(clause, item.Expression, visit)
-		}
+		// For an aggregate this is the argument. The aggregate itself is a name
+		// in item.Aggregate, not a FunctionCallExpression.
+		walkExpression(clause, item.expr(), visit)
 	}
 }
 

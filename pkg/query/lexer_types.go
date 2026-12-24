@@ -7,6 +7,7 @@ type Token struct {
 	Pos    int
 	Line   int
 	Column int
+	end    int // offset after the last byte; a string's Value does not show its length in the query
 }
 
 // TokenType represents the type of a token
