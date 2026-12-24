@@ -199,6 +199,19 @@ func logWALWriteFailed(err error) {
 	log.Printf("ERROR [wal write]: change applied in memory, WAL append failed: %v", err)
 }
 
+// respondRecordTooLarge answers 413 for a write that storage refused because its
+// record would not replay, and reports whether it did. The text is fixed: the
+// size that counts is that of the whole encoded entity, which the caller cannot
+// see in its request.
+func (s *Server) respondRecordTooLarge(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, storage.ErrRecordTooLarge) {
+		return false
+	}
+	s.respondError(w, http.StatusRequestEntityTooLarge,
+		"the node or edge is too large to store: all its properties together must stay below about 48 MiB")
+	return true
+}
+
 // respondWALWriteFailed answers a write whose in-memory change applied but
 // whose WAL append failed (storage.ErrWALWriteFailed wraps the disk cause)
 // with a WriteNotDurableResponse: id (0 for deleteAllNodes/

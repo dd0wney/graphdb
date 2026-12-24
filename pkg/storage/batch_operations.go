@@ -6,7 +6,7 @@ func (b *Batch) AddNode(labels []string, properties map[string]Value) (uint64, e
 	defer b.mu.Unlock()
 
 	// Refuse at queue time, before an ID is spent; Commit checks again.
-	if err := checkNodeWidths(effectiveTenantID("").String(), labels, properties); err != nil {
+	if err := checkNodeWrite(effectiveTenantID("").String(), labels, properties); err != nil {
 		return 0, err
 	}
 
@@ -31,7 +31,7 @@ func (b *Batch) AddEdge(fromNodeID, toNodeID uint64, edgeType string, properties
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if err := checkEdgeWidths(effectiveTenantID("").String(), edgeType, properties); err != nil {
+	if err := checkEdgeWrite(effectiveTenantID("").String(), edgeType, properties); err != nil {
 		return 0, err
 	}
 

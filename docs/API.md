@@ -837,7 +837,7 @@ Rate limits vary by edition:
 | 401 | Unauthorized - Missing or invalid authentication |
 | 403 | Forbidden - Insufficient permissions |
 | 404 | Not Found - Resource doesn't exist |
-| 413 | Payload Too Large - Request body exceeds limit |
+| 413 | Payload Too Large - Request body exceeds limit, or the write would leave a node or an edge above about 48 MiB |
 | 429 | Too Many Requests - Rate limit exceeded |
 | 500 | Internal Server Error |
 

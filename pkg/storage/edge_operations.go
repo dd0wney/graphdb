@@ -433,7 +433,7 @@ func (gs *GraphStorage) patchEdge(edgeID uint64, set map[string]Value, remove []
 	if err != nil {
 		return err
 	}
-	if err := checkPatchWidths(edge.Properties, set, remove); err != nil {
+	if err := checkEdgePatch(edge, set, remove); err != nil {
 		return err
 	}
 
@@ -516,7 +516,7 @@ func (gs *GraphStorage) persistEdgeLocked(edge *Edge) error {
 	if err := validateEdgeWeight(edge.Weight); err != nil {
 		return err
 	}
-	if err := checkEdgeWidths(edge.TenantID, edge.Type, edge.Properties); err != nil {
+	if err := checkEdgeWrite(edge.TenantID, edge.Type, edge.Properties); err != nil {
 		return err
 	}
 	// lockShard excludes concurrent GetEdge readers from this edge's shard
@@ -756,7 +756,7 @@ func (gs *GraphStorage) mergeIntoExistingEdge(edgeID uint64, properties map[stri
 	if err != nil {
 		return nil, fmt.Errorf("upsert edge %d: %w", edgeID, err)
 	}
-	if err := checkPatchWidths(edge.Properties, properties, nil); err != nil {
+	if err := checkEdgePatch(edge, properties, nil); err != nil {
 		return nil, err
 	}
 

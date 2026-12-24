@@ -219,6 +219,8 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 			log.Printf("ERROR [query execution]: %v", err)
 			s.respondError(w, http.StatusConflict, "query execution refused: a unique constraint is violated")
 			return
+		} else if s.respondRecordTooLarge(w, err) {
+			return
 		} else if refusal := (*query.RefusalError)(nil); errors.As(err, &refusal) {
 			// The executor refused the query text itself (an undefined
 			// variable, an unknown function or procedure). The message holds

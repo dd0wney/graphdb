@@ -25,11 +25,15 @@ func (w *CompressedWAL) Append(opType OpType, data []byte) (uint64, error) {
 		return 0, wrapPoisoned(w.poisoned)
 	}
 
+	// Compress data. The limit applies to what the file holds, before the LSN
+	// moves.
+	compressedData := snappy.Encode(nil, data)
+	if err := checkRecordSize(compressedData); err != nil {
+		return 0, err
+	}
+
 	w.currentLSN++
 	lsn := w.currentLSN
-
-	// Compress data
-	compressedData := snappy.Encode(nil, data)
 
 	entry := Entry{
 		LSN:       lsn,
@@ -167,8 +171,8 @@ func (w *CompressedWAL) readAllLocked() ([]*Entry, error) {
 
 		// Bound the allocation before trusting dataLen (security audit
 		// H-4) — an oversize length is corruption, not a 4 GiB allocation.
-		if dataLen > maxWALRecordSize {
-			return nil, errWALRecordTooLarge
+		if dataLen > MaxRecordSize {
+			return nil, ErrRecordTooLarge
 		}
 
 		// Data (compressed)
