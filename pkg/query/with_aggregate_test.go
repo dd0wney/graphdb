@@ -236,19 +236,6 @@ func TestWithAggregate_SumOfNodeIsRefused(t *testing.T) {
 	}
 }
 
-// The parser leaves Expression nil for an aggregate whose argument is not a
-// property or a variable, for example a literal. The RETURN path then counts
-// rows and collects nothing, which is a wrong answer; WITH refuses.
-func TestWithAggregate_NonPropertyArgumentIsRefused(t *testing.T) {
-	ex := newWithAggGraph(t)
-
-	_, err := ex.Execute(parseCallInput(t, "MATCH (p:Person) WITH p.age AS age, collect(1) AS xs RETURN age AS age, xs AS xs"))
-
-	if err == nil || !strings.Contains(err.Error(), "WITH") {
-		t.Fatalf("err = %v, want a refusal that names WITH", err)
-	}
-}
-
 // Regression: a WITH with no aggregate still projects row by row.
 func TestWithAggregate_NoAggregateKeepsRowPerBinding(t *testing.T) {
 	ex := newWithAggGraph(t)
@@ -286,7 +273,7 @@ func TestWithAggregate_ChainRefusedBeforeAnyWrite(t *testing.T) {
 	ex := newWithAggGraph(t)
 
 	_, err := ex.Execute(parseCallInput(t,
-		"CREATE (x:Tmp {v: 1}) WITH x MATCH (p:Person) WITH count(1) AS c RETURN c AS c"))
+		"CREATE (x:Tmp {v: 1}) WITH x MATCH (p:Person) WITH count(p) RETURN 1 AS c"))
 
 	if err == nil {
 		t.Fatal("want a refusal for the second WITH, got none")

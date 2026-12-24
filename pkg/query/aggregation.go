@@ -1,6 +1,9 @@
 package query
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/dd0wney/graphdb/pkg/storage"
 )
 
@@ -15,7 +18,7 @@ const (
 type AggregationComputer struct{}
 
 // ComputeAggregates computes all aggregate functions in the return clause
-func (ac *AggregationComputer) ComputeAggregates(ctx *ExecutionContext, returnItems []*ReturnItem) map[string]any {
+func (ac *AggregationComputer) ComputeAggregates(ctx *ExecutionContext, returnItems []*ReturnItem) (map[string]any, error) {
 	result := make(map[string]any)
 
 	for _, item := range returnItems {
@@ -26,7 +29,13 @@ func (ac *AggregationComputer) ComputeAggregates(ctx *ExecutionContext, returnIt
 		columnName := buildColumnName(item)
 
 		// Extract values from execution context
-		values := ac.extractValues(ctx, item)
+		values, err := ac.extractValues(ctx, item)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkAggregateInput(item, values); err != nil {
+			return nil, err
+		}
 
 		// Compute aggregate
 		switch item.Aggregate {
@@ -47,51 +56,75 @@ func (ac *AggregationComputer) ComputeAggregates(ctx *ExecutionContext, returnIt
 		}
 	}
 
-	return result
+	return result, nil
 }
 
-// extractValues extracts all values for a given property from the execution context
-func (ac *AggregationComputer) extractValues(ctx *ExecutionContext, item *ReturnItem) []any {
-	values := make([]any, 0)
-
-	// If no expression, count all bindings (COUNT(*))
-	if item.Expression == nil {
-		return make([]any, len(ctx.results))
+// extractValues evaluates the argument of an aggregate for each binding, with
+// the evaluator that an expression in RETURN uses. Null is left out, because no
+// aggregate counts or collects it.
+func (ac *AggregationComputer) extractValues(ctx *ExecutionContext, item *ReturnItem) ([]any, error) {
+	arg := item.expr()
+	if arg == nil {
+		// No argument means COUNT(*): every binding counts.
+		return make([]any, len(ctx.results)), nil
 	}
 
-	// A node and a relationship are read the same way. Reading only nodes made
-	// every aggregate over a relationship empty (count(r) was 0), and a bare
-	// node was collected as the number 1 instead of the node.
+	values := make([]any, 0, len(ctx.results))
 	for _, binding := range ctx.results {
-		obj, ok := binding.bindings[item.Expression.Variable]
-		if !ok || obj == nil {
-			continue // null is not counted or collected
+		v, err := evalOperand(arg, binding.bindings)
+		if err != nil {
+			return nil, err
 		}
-		var props map[string]storage.Value
-		switch v := obj.(type) {
-		case *storage.Node:
-			props = v.Properties
-		case *storage.Edge:
-			props = v.Properties
-		default:
-			// A plain value bound by WITH or UNWIND has no properties.
-			if item.Expression.Property == "" {
-				values = append(values, v)
-			}
-			continue
-		}
-		if item.Expression.Property == "" {
-			values = append(values, obj)
-			continue
-		}
-		if prop, exists := props[item.Expression.Property]; exists {
-			if val := ac.ExtractValue(prop); val != nil {
-				values = append(values, val)
-			}
+		if !isNullValue(v) {
+			values = append(values, v)
 		}
 	}
+	return values, nil
+}
 
-	return values
+// expr returns the expression of the item, which for an aggregate is its
+// argument, or nil when it has none. ValueExpr takes precedence.
+func (item *ReturnItem) expr() Expression {
+	if item.ValueExpr != nil {
+		return item.ValueExpr
+	}
+	if item.Expression != nil {
+		return item.Expression
+	}
+	return nil // not item.Expression: a nil pointer in an interface is not nil
+}
+
+// argumentText is the argument of an aggregate as a column name shows it.
+func (item *ReturnItem) argumentText() string {
+	switch {
+	case item.Expression != nil:
+		return exprColumnName(item.Expression)
+	case item.argText != "":
+		return item.argText
+	case item.ValueExpr != nil:
+		return "<expr>" // an item that did not come from the parser
+	default:
+		return "*"
+	}
+}
+
+// checkAggregateInput refuses sum, avg, min or max of a node or a
+// relationship. They have no numeric value, and the helpers silently gave 0,
+// null or an arbitrary entity; count and collect of an entity are defined.
+func checkAggregateInput(item *ReturnItem, values []any) error {
+	switch item.Aggregate {
+	case "SUM", "AVG", "MIN", "MAX":
+	default:
+		return nil
+	}
+	for _, v := range values {
+		switch v.(type) {
+		case *storage.Node, *storage.Edge, []*storage.Edge:
+			return fmt.Errorf("%s(%s): a node or relationship has no value to aggregate; aggregate one of its properties",
+				strings.ToLower(item.Aggregate), item.argumentText())
+		}
+	}
+	return nil
 }
 
 // ExtractValue extracts the actual value from storage.Value

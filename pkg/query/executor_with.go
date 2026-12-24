@@ -4,9 +4,9 @@ import (
 	"strings"
 )
 
-// checkWithAggregates refuses a WITH aggregate that cannot be bound or
-// computed. It looks at the query text only, so the verdict is the same for
-// zero rows as for a million.
+// checkWithAggregates refuses a WITH item that has no name to bind. It looks at
+// the query text only, so the verdict is the same for zero rows as for a
+// million.
 func checkWithAggregates(items []*ReturnItem) error {
 	aggregating := hasAggregates(items)
 	for _, item := range items {
@@ -24,12 +24,6 @@ func checkWithAggregates(items []*ReturnItem) error {
 		// place its result is visible to the next segment.
 		if item.Alias == "" {
 			return refusef("WITH: the aggregate %s(...) needs a name for its result; add AS <name>", withAggName(item))
-		}
-		// The parser leaves Expression nil when the argument is not a property
-		// or a variable (for example a literal). RETURN then counts rows and
-		// collects nothing, which is a wrong answer, so WITH refuses.
-		if item.Expression == nil {
-			return refusef("WITH: %s(...) AS %s: the argument must be a variable or a property", withAggName(item), item.Alias)
 		}
 	}
 	return nil
@@ -72,9 +66,6 @@ func (e *Executor) projectWith(execCtx *ExecutionContext, items []*ReturnItem) (
 		return projected, nil
 	}
 
-	if err := checkAggregateInputs(execCtx, items); err != nil {
-		return nil, err
-	}
 	return e.groupedWithProjection(execCtx, items, computer)
 }
 
@@ -155,7 +146,11 @@ func (e *Executor) groupedWithProjection(execCtx *ExecutionContext, items []*Ret
 				return nil, err
 			}
 		}
-		for name, value := range computer.ComputeAggregates(execCtx.aggregationContext(g.members), items) {
+		aggregates, err := computer.ComputeAggregates(execCtx.aggregationContext(g.members), items)
+		if err != nil {
+			return nil, err
+		}
+		for name, value := range aggregates {
 			// count and the like give a Go int, but every integer that a
 			// property or a literal yields is an int64, and compareOrdered
 			// calls an int and an int64 equal. Without this, WITH ... WHERE
