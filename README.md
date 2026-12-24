@@ -10,8 +10,8 @@ A graph database written from scratch in Go: LSM-tree storage, a write-ahead log
 mmap-backed snapshot format with lazy reopen, Cypher-subset and GraphQL query paths, graph
 algorithms, and multi-tenant isolation carried through every storage method.
 
-**The unusual part is the testing.** 411 test files, ~134k lines of test against ~81k lines
-of source — and the gates are built to catch themselves lying:
+**The unusual part is the testing.** 624 test files, ~172k lines of test against ~96k lines
+of source in `pkg/` and `cmd/` (at v1.14.0) — and the gates are built to catch themselves lying:
 
 - **Mutation testing** and **coupling coverage** ask whether a test would *notice* a change,
   not merely whether it executed the line.
@@ -38,9 +38,9 @@ an interface with real consumers rather than scaffolding.
 
 Latest server release: **[v1.14.0](https://github.com/dd0wney/graphdb/releases/latest)** — single-node GA line, GPG-signed (see [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md)); v1.0.0 was the first GA. First-party clients: **[Go client](clients/go/)**, **[Python SDK v0.1.0](clients/python/)** and **[TypeScript client v1.0.0](workers/graphdb-client/)** (Cloudflare Workers).
 
-`v1.0.0` is the newest tag. Work on the post-1.0 milestones (v1.1 validation/observability,
-v1.2 mmap-by-default, v1.3 deploy-anywhere) is merged to `main` and **not tagged** — see
-[`docs/ROADMAP_post_1.0.md`](docs/ROADMAP_post_1.0.md). Build from `main` for that work.
+The v1.1 (validation/observability), v1.2 (mmap-by-default) and v1.3 (deploy-anywhere)
+milestones were never tagged on their own; the work completed for them shipped in v1.4.0. See
+[`docs/ROADMAP_post_1.0.md`](docs/ROADMAP_post_1.0.md) for their status and later releases.
 
 ## Try it in two minutes
 

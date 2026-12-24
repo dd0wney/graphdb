@@ -19,7 +19,7 @@ A breaking change to any of these requires a **major** version bump.
 | **REST API** | Request/response shapes, status codes, auth semantics, and tenant-scoping behavior of documented endpoints under `pkg/api`. |
 | **GraphQL API** | The published schema: types, fields, arguments, and their nullability/semantics. |
 | **On-disk JSON snapshot** | `snapshot.json` under its `GSNP` envelope (magic + version + flags). |
-| **On-disk mmap snapshot** | `snapshot.mmap` (`GMNP`, version 4) — even though the *mode* is off by default, the *format* is versioned and load-bearing. |
+| **On-disk mmap snapshot** | `snapshot.mmap` (`GMNP`, version 4) — the server's default snapshot format since #447 (first released in v1.4.0). Encrypted stores, disk-backed edges and `GRAPHDB_STORAGE_MODE=json` use the JSON snapshot instead. |
 | **Write-ahead log** | WAL record framing and replay semantics. |
 | **Backup archive** | The `.tar.gz` layout and `manifest.json` schema (`manifest_version`) produced by `POST /admin/backup` and consumed by `graphdb-admin backup verify`/`restore`. |
 | **CLI** | Documented `graphdb-server` flags/env vars and `graphdb-admin` subcommands and their exit codes. |
