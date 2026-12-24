@@ -42,6 +42,7 @@ the same PR as this file.
 | v1.13.0 | 2026-11-30 | Cypher follows openCypher null, three-valued logic, `ORDER BY`, `UNWIND` and `WITH ... SKIP/LIMIT`, with two Breaking refusals; an encrypted store refuses a wrong key at open (`keycheck.json`, #779) |
 | v1.13.1 | 2026-12-15 | Security patch (#783): a Cypher `vector.similarity` query reads only the caller's tenant (GHSA-73jr-qf3w-93fx, medium) |
 | v1.14.0 | 2026-12-15 | Cypher follows openCypher for `RETURN ... LIMIT 0` (#789), `SKIP`/`LIMIT` repeats and order (#790) and null in `MERGE` and `CREATE` (#791), three Breaking changes; a `vector.similarity` query fails on an unreadable record (#788); `query.Query.Limit` is `*int`. Tag on `4b92eec`, documents #793 |
+| v1.15.0 | 2026-12-24 | A Cypher string literal keeps text that is not ASCII (#797); an aggregate takes any expression as its argument (#796); two Breaking changes. Tag on `e80fb79`, documents #799 |
 
 A new embedding consumer, `oit-cyber/mapper` (session `mapper-6b`), drove most of the 2026-10-08
 findings. It pins v1.6.0 and moves to v1.7.0 next.
@@ -63,7 +64,13 @@ or spec before code; **S** a spike.
 2. `v1.4-cypher-with-undefined-variable` (seeded in #663) — `WITH` binds `nil` for an undefined
    variable (`pkg/query/executor.go`), so a misspelled name after `WITH` writes or matches nothing
    with no error.
-3. `v1.4-query-sanitizer-skip-literals`, `v1.4-traverse-truncation-header-alias` — Ulysses asks.
+3. `v1.4-query-sanitizer-skip-literals`, `v1.4-traverse-truncation-header-alias` — Ulysses asks. The
+   white-space half of the first is done (#800, unreleased). The other half, a refused pattern such as
+   `file:` inside a literal, needs the user's decision.
+3a. `v1.4-cypher-anonymous-start-node-no-rows` — a silent wrong answer in common Cypher:
+   `MATCH ()-[r]->() RETURN r` gives 0 rows, because `matchPath` (`pkg/query/match_path.go`) looks
+   the start node up by its variable and an unnamed node has none. Measured again on 2026-12-24;
+   an unnamed end node is correct. **Take this first in the track.**
 4. `v1.4-cypher-merge-update-errors` — `_ =` in `pkg/query/physical_ops_mutate.go`, which only the
    unused `planner.go` reaches. Dead-code hygiene, not a live defect.
 5. `v2.0-cypher-plain-delete-refuses-attached-node` — the v2.0 half of the #655 deprecation.
@@ -91,6 +98,8 @@ or spec before code; **S** a spike.
    the openCypher rule over the #637 parity with REST `POST /nodes`; CC24 (REST) is unchanged.
    Open: `docs/STABILITY_POLICY.md` calls such a change major, while v1.13.0 and v1.14.0 shipped
    Cypher Breaking changes as minor (handoff `SESSION_HANDOFF_2026-12-15-0533Z.md`, question 2).
+10. ~~`v1.4-cypher-aggregate-argument-dropped`~~ ✅ **DONE 2026-12-24 (#796)** and
+   ~~`v1.4-cypher-literal-utf8`~~ ✅ **DONE 2026-12-24 (#797)**, both released in v1.15.0.
 
 ### Track S — storage robustness
 
@@ -125,6 +134,11 @@ or spec before code; **S** a spike.
    then `mu`, while `flush` and `compact` take them in the opposite order, so a `GetStats` during a
    flush could deadlock. Found while labelling the snare lock rule's findings (see "Static analysis
    with snare" below); snare's lock-order rule now reports it before #726 and nothing after.
+11. ~~`v1.4-rest-string-value-truncated`~~ ✅ **DONE 2026-12-24 (#802)** — a REST write cut a
+   string at 10,000 bytes. The same PR closed a second loss that its review found: the WAL wrote a
+   record above 64 MiB that replay refuses, and a crash then lost it and every later write. Such a
+   write is now refused (`storage.ErrRecordTooLarge`, 413). The HTML escaping of REST text is a
+   separate, open decision: `v1.4-rest-property-encoding-rule`.
 
 ### Track W — WAL throughput and memory
 
@@ -207,6 +221,24 @@ the ADR's own risk section names. Ranked above Track S items 3+ because each is 
    `snapshot.mmap`. Design first: hold writers out across the rewrite, or refuse the call on a
    store that holds data.
 
+### Track X — indexes and algorithms (added 2026-12-24)
+
+Queued by the user on 2026-12-24 for a later session, in this order. Each gate comes before code.
+
+1. **S** `v1.4-btree-audit` → **D** `v1.4-ordered-index-key-encoding` →
+   `v1.4-ordered-property-index` — range filters, `STARTS WITH` and `ORDER BY ... LIMIT` from an
+   index. Audit `pkg/btree` first. The key encoding is specified before code: one key for 40 and
+   40.0, one for -0 and 0, and an explicit rule for NaN.
+2. `v1.4-optimizer-statistics` — counts per tenant and label, so that an estimate fetches no node.
+3. **S** `v1.4-vector-demand-check` — does any client need vector search in graphdb, after the
+   wiki-graph no-vector-sync follow-up? It comes before `v1.4-vector-index-rebuild-on-open`, a
+   disk HNSW or int8 vectors.
+4. `v1.4-leiden-communities`.
+
+Gated on a measurement, so not seeded: Roaring bitmaps (a profile that shows the ID sets as the
+cost) and personalised PageRank (a retrieval test that shows a better answer than the present
+expansion). Out of scope by the user's decision: worst-case optimal joins and MVCC.
+
 ### Critical path (proposed)
 
 ~~`implicit-grouping`~~ (#664) → ~~`lock-panic-safety`~~ (#665) → ~~release v1.8.0~~ (2026-10-21)
@@ -214,7 +246,10 @@ the ADR's own risk section names. Ranked above Track S items 3+ because each is 
 (#685, #680) → ~~Track U item 4~~ (#692) → ~~`datadir-flock`~~ (#695) → ~~release v1.10.0~~
 (2026-10-22) → ~~release v1.11.0~~ (2026-11-06) → ~~release v1.11.1~~ (2026-11-07) → ~~Track E
 item 2~~ (#721) → ~~release v1.12.0~~ (2026-11-07) → ~~release v1.12.1~~ (2026-11-14) → ~~Track E
-item 5~~ (#779) → ~~release v1.13.0~~ (2026-11-30) → ~~release v1.13.1~~ (2026-12-15) → Track W.
+item 5~~ (#779) → ~~release v1.13.0~~ (2026-11-30) → ~~release v1.13.1~~ (2026-12-15) → ~~release v1.14.0~~
+(2026-12-15) → ~~release v1.15.0~~ (2026-12-24) → release v1.16.0 (the REST and WAL data-loss fixes
+and #800 are unreleased) → Track C item 3a → Track X item 1
+→ Track W.
 
 Parallel-safe at any time: the small Track S items and the Ulysses asks.
 

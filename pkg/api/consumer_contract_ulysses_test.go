@@ -43,10 +43,9 @@ func ulyssesQuery(t *testing.T, s *Server, q string, params map[string]any) *htt
 // CONSUMER CONTRACT: CC17-query-parameters-bind — ulysses (this PR)
 //
 // Ulysses binds every string value as a /query parameter. The query-text
-// sanitizer rejects "file:" and "data:" even inside a literal and collapses
-// whitespace inside literals, so a writer's text inlined into the query would
-// be refused or changed. A bound value is substituted after parsing and must
-// come back byte-for-byte.
+// sanitizer rejects "file:" and "data:" even inside a literal, so a writer's
+// text inlined into the query can be refused. A bound value is substituted
+// after parsing and must come back byte-for-byte.
 func TestUlysses_QueryParametersBindVerbatim(t *testing.T) {
 	server, cleanup := setupTestServer(t)
 	defer cleanup()
