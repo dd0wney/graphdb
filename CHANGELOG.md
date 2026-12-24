@@ -10,6 +10,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Breaking: a Cypher string literal corrupted every character outside ASCII.** The lexer read a
+  literal byte by byte, so `CREATE (:City {name: 'Zürich'})` stored `ZÃ¼rich`, and
+  `WHERE c.name = 'Zürich'` did not find a name that REST, GraphQL or a parameter had stored
+  correctly. Literals in every clause had the fault, since the first release. They now keep their
+  text. The fault did not affect parameters, REST or GraphQL. **Stored values do not change on
+  upgrade.** A value that a literal wrote before is still corrupted, and the same literal no longer
+  finds it, so a `MERGE` on it creates a second node. To repair a property, read it, convert it, and
+  write it back with a parameter. In Python the conversion is
+  `value.encode("latin-1").decode("utf-8")`; when that raises `UnicodeError` or returns the same
+  text, the value was not corrupted. Check the result before the write, because a correct text that
+  really contains `Ã¼` converts too.
+- **A long string literal took quadratic time.** The lexer copied the value again for each byte, so
+  a literal of 9 KB cost 13 ms and 43 MB, and one of 400 KB cost 15 s in the CLI or in a Go program
+  (HTTP refuses a query above 10,000 bytes). The cost is now linear: 0.01 ms and 1 ms.
+
+### Changed
+
+- **A Cypher string literal that is not valid UTF-8 is a syntax error.** It has no correct reading.
+  A JSON request cannot carry such text, so this concerns only the CLI and Go programs.
+
 ## [1.14.0] - 2026-12-15
 
 Cypher follows openCypher in four more places: `RETURN ... LIMIT 0` keeps no row, a repeated `SKIP`

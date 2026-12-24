@@ -671,6 +671,12 @@
       "title": "query: parseReturnItem keeps an aggregate argument only when it is a property or a variable, so RETURN collect(1) answers [] and sum(1) answers 0, and the executor cannot tell count(1) from count(null). Keep the argument expression in the AST; WITH already refuses these"
     },
     {
+      "id": "v1.4-cypher-literal-utf8",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "query: readString (pkg/query/lexer.go) turns each byte of a string literal into a rune, so CREATE (:S {n: 'caf\u00e9'}) stores two wrong characters for the last one, and a literal does not match text that REST or a parameter stored. It also copies the value for each byte, so a literal costs quadratic time. Data written before the fix stays corrupted: the release notes must say how to repair it"
+    },
+    {
       "id": "v1.4-cypher-with-where-swallows-error",
       "track": "v1.4",
       "status": "pending",
