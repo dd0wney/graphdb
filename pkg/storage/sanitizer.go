@@ -5,30 +5,20 @@ import (
 	"strings"
 )
 
-const (
-	// MaxPropertyValueLength is the maximum allowed length for string property values
-	MaxPropertyValueLength = 10000
-)
-
 // SanitizeStringValue sanitizes a string value to prevent XSS attacks
 // It performs the following:
 // - HTML escaping to neutralize script tags, event handlers, etc.
 // - Removal of null bytes
-// - Length limiting to prevent DoS
+//
+// It has no length limit: the API bounds the request body, and a cut here
+// would lose data that the client was told is stored.
 func SanitizeStringValue(s string) string {
 	// Remove null bytes (potential for null byte injection)
 	s = strings.ReplaceAll(s, "\x00", "")
 
 	// HTML escape to prevent XSS
 	// This converts: < > & " ' to their HTML entity equivalents
-	s = html.EscapeString(s)
-
-	// Enforce maximum length
-	if len(s) > MaxPropertyValueLength {
-		s = s[:MaxPropertyValueLength]
-	}
-
-	return s
+	return html.EscapeString(s)
 }
 
 // SanitizePropertyValue sanitizes a property value based on its type

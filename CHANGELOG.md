@@ -12,6 +12,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Breaking: a node or an edge above about 48 MiB is refused. It was accepted, and after a crash it
+  and every later write were lost.** The write-ahead log (WAL) wrote a record above 64 MiB with
+  success, but replay refuses such a record and stops there. A crash before the next snapshot then
+  lost that write and all the writes after it, of every tenant. A clean close writes a snapshot and
+  lost nothing. Property bytes take a third more in a record, and an edge write or any delete records
+  the whole entity, so a node that grew through small updates could reach the limit at its delete.
+  - A write that would leave a larger node or edge is refused before it changes stored data, with
+    `storage.ErrRecordTooLarge`. REST and `POST /query` answer 413, and a batch reports the item. The
+    sum of all properties counts. The limit is the same for a store with a compressed WAL or with no
+    WAL, which could hold more before.
+  - The WAL itself refuses such a record with `wal.ErrRecordTooLarge` before it writes, and the other
+    writes of the same flush succeed.
+  - An entity above the limit from an earlier version stays readable and in the snapshot. **Before you
+    delete it, remove its large properties in one request**, so that the rest is below the limit: a
+    request that leaves it too large is refused. A direct delete applies, but it is durable only after the
+    next snapshot, and the answer says so (202, `durable: false`).
+- **A REST write cut a string property at 10,000 bytes and answered with success.** `POST` and `PUT`
+  on `/nodes` and `/edges`, the batch routes and the upsert stored the first 10,000 bytes, also for
+  a string inside a list or a map, and could end inside a character. They now store the full string.
+  The limits are the request body, 10 MiB as before, and the size of the node or edge, see above.
+  The Go constant `storage.MaxPropertyValueLength` is removed with the cut.
+  GraphQL and a Cypher parameter never cut a value.
+  **A value that was cut stays cut**: write it again from its source. To find cut strings, run
+  `MATCH (n:Doc) WHERE size(n.body) = 10000 RETURN n` for each label and property that can hold long
+  text, and `MATCH (a)-[r:REL]->(b) WHERE size(r.body) = 10000 RETURN r` for each edge type. Neither
+  finds a string inside a list or a map: check those against the source. Name both nodes in the
+  second query, because a pattern that starts with an unnamed node finds nothing today.
+  **An upsert whose key is longer than 10,000 bytes creates a second node**, because the stored key is
+  the cut one and no longer matches. Correct the stored key first.
 - **Breaking: `POST /query` changed the white space of the query text.** Every run of spaces, tabs
   and newlines became one space before the parse, with three effects, the first two with no error:
   - A string literal lost its white space: `CREATE (:Note {body: 'a  b'})` stored `a b`. It now

@@ -73,12 +73,12 @@ func TestSanitizeStringValue(t *testing.T) {
 			expected: "",
 		},
 		{
-			name:     "Very long string - truncated",
+			name:     "Very long string - kept in full",
 			input:    strings.Repeat("a", 12000),
-			expected: strings.Repeat("a", 10000),
+			expected: strings.Repeat("a", 12000),
 		},
 		{
-			name:     "String at max length - not truncated",
+			name:     "String at the old limit",
 			input:    strings.Repeat("b", 10000),
 			expected: strings.Repeat("b", 10000),
 		},
@@ -114,7 +114,7 @@ func TestSanitizeStringValue(t *testing.T) {
 	}
 }
 
-// TestSanitizeStringValue_Length tests string length enforcement
+// TestSanitizeStringValue_Length tests that no length is cut
 func TestSanitizeStringValue_Length(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -123,9 +123,9 @@ func TestSanitizeStringValue_Length(t *testing.T) {
 	}{
 		{"100 chars", 100, 100},
 		{"1000 chars", 1000, 1000},
-		{"10000 chars (at limit)", 10000, 10000},
-		{"10001 chars (over limit)", 10001, 10000},
-		{"50000 chars (way over)", 50000, 10000},
+		{"10000 chars", 10000, 10000},
+		{"10001 chars", 10001, 10001},
+		{"50000 chars", 50000, 50000},
 	}
 
 	for _, tt := range tests {
