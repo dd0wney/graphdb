@@ -3,7 +3,6 @@ package query
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 )
 
@@ -41,9 +40,6 @@ var (
 		"<embed",      // XSS: Embed tag
 		"\x00",        // Null byte injection
 	}
-
-	// whitespaceRegex matches one or more whitespace characters
-	whitespaceRegex = regexp.MustCompile(`\s+`)
 )
 
 // SanitizeQuery validates and sanitizes a query string for security
@@ -51,7 +47,10 @@ var (
 // - Maximum length (DoS prevention)
 // - Dangerous patterns (XSS, SQL injection, code injection)
 // - Empty/whitespace-only queries
-// - Normalizes whitespace
+//
+// It returns the query without the white space at its two ends, and changes
+// nothing else. White space inside a query has a meaning: it is part of a
+// string literal, a newline ends a // comment, and parse errors count lines.
 func SanitizeQuery(query string) (string, error) {
 	// Check if query is empty after trimming
 	trimmed := strings.TrimSpace(query)
@@ -59,7 +58,7 @@ func SanitizeQuery(query string) (string, error) {
 		return "", errors.New("query cannot be empty")
 	}
 
-	// Check length before normalization to prevent DoS
+	// Check the length first to prevent DoS
 	if len(query) > MaxQueryLength {
 		return "", fmt.Errorf("query too long: maximum %d characters allowed, got %d", MaxQueryLength, len(query))
 	}
@@ -72,8 +71,5 @@ func SanitizeQuery(query string) (string, error) {
 		}
 	}
 
-	// Normalize whitespace: replace multiple spaces/tabs/newlines with single space
-	normalized := whitespaceRegex.ReplaceAllString(trimmed, " ")
-
-	return normalized, nil
+	return trimmed, nil
 }

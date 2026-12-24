@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Breaking: `POST /query` changed the white space of the query text.** Every run of spaces, tabs
+  and newlines became one space before the parse, with three effects, the first two with no error:
+  - A string literal lost its white space: `CREATE (:Note {body: 'a  b'})` stored `a b`. It now
+    stores the text as written. A value stored before does not change, and the same literal no
+    longer finds it.
+  - A `//` comment took the rest of the query, not the rest of its line. The clauses after it were
+    ignored: a `WHERE` or a `LIMIT` had no effect, and a query that starts with a comment did
+    nothing and answered `affected: 1`. A comment now ends at its line. **Check any query that has a
+    comment before its last line, because its later clauses now run**, a `DELETE` or a `SET`
+    included. A query with a syntax error in those clauses is now refused.
+  - A syntax error always said line 1. It now names the line and the column, counted from the first
+    character of the query that is not white space. The column counts bytes.
+
+  Every client of `POST /query` had this fault, the Go client included. The CLI, the TUI and a Go
+  program that embeds the engine did not, and neither did a parameter.
+
 ## [1.15.0] - 2026-12-24
 
 A Cypher string literal keeps its text: up to v1.14.0, a literal with a character outside ASCII was
