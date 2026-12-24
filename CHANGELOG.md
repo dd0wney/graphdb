@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-24
+
+**Upgrade if you write through REST, or if one node or edge can grow to tens of megabytes.** Up to
+v1.15.0 the server answered with success and then lost data in two cases: REST cut a string property at
+10,000 bytes, and after a crash a node or an edge above about 48 MiB was lost together with every later
+write. The upgrade does not repair a value that was cut; the entry below says how to find one. Two
+entries are Breaking. A write that leaves a node or an edge above the limit is now refused. And
+`POST /query` now runs the clauses after a `//` comment, which it ignored before: **check such queries
+before you upgrade**, because a `DELETE` or a `SET` behind a comment now takes effect. No snapshot or
+WAL format change.
+
 ### Fixed
 
 - **Breaking: a node or an edge above about 48 MiB is refused. It was accepted, and after a crash it
@@ -1521,7 +1532,8 @@ Low backlog from the 2026-06-10 security re-audit (#371), across Waves 1–3.
 - 100x concurrency improvement
 - 650x faster LSM read performance
 
-[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.15.0...HEAD
+[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.16.0...HEAD
+[1.16.0]: https://github.com/dd0wney/graphdb/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/dd0wney/graphdb/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/dd0wney/graphdb/compare/v1.13.1...v1.14.0
 [1.13.1]: https://github.com/dd0wney/graphdb/compare/v1.13.0...v1.13.1
