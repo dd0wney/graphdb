@@ -10,6 +10,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Cypher aggregate dropped an argument that was not a property or a variable.** The parser kept
+  only those two forms, so over three rows `sum(1)` was 0, `collect(1)` was `[]`, `count(null)` was
+  3, and `sum(size(p.name))` and `sum(CASE WHEN ... THEN 1 ELSE 0 END)` were 0, all with no error.
+  They now give 3, `[1, 1, 1]`, 0 and the real sums. An operator in the argument, for example
+  `sum(p.v * 2)` or `count(p.v > 10)`, was a syntax error and now works. `WITH` refused every such
+  argument and now takes it. `count(*)` and `count(DISTINCT x)` are still syntax errors.
+- **`sum(m.key)` over a map was 0**, where `RETURN m.key` gives the value. Every aggregate had this
+  fault for a map that a `WITH` or an `UNWIND` bound.
+
+### Changed
+
+- **Breaking: a fault inside an aggregate argument now fails the query.** An undefined variable, an
+  unknown function, a missing parameter or a nested aggregate there, for example
+  `count(nosuchfn(p.v))` or `sum(count(p))`, gave an answer, because no check saw the argument. The
+  same fault outside an aggregate was already refused.
+- **The column of an aggregate with no alias shows its argument.** `RETURN sum(1), count(1)` gave
+  the columns `SUM(*)` and `COUNT(*)`, and now gives `SUM(1)` and `COUNT(1)`. The columns of
+  `count(p)` and `sum(p.v)` do not change, and an alias (`AS n`) is the stable way to name one.
+
 ## [1.14.0] - 2026-12-15
 
 Cypher follows openCypher in four more places: `RETURN ... LIMIT 0` keeps no row, a repeated `SKIP`

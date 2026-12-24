@@ -22,7 +22,6 @@ func TestRefusalsAreRefusalErrors(t *testing.T) {
 		{"column already bound", `MATCH (scores:Person) CALL algo.pageRank() YIELD scores RETURN scores AS s`, `column "scores" is already bound`},
 		{"with key needs a name", `MATCH (p:Person) WITH p.id, count(p) AS c RETURN c AS c`, "WITH: a grouping key"},
 		{"with aggregate needs a name", `MATCH (p:Person) WITH p.id AS id, count(p) RETURN id AS id`, "WITH: the aggregate"},
-		{"with aggregate argument", `MATCH (p:Person) WITH count(1) AS c RETURN c AS c`, "WITH: count(...) AS c"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

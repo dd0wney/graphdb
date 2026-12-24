@@ -351,7 +351,10 @@ func TestAggregationComputer_ComputeAggregates(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := ac.ComputeAggregates(ctx, tt.returnItems)
+			result, err := ac.ComputeAggregates(ctx, tt.returnItems)
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			val, exists := result[tt.expectedKey]
 			if !exists {
@@ -388,7 +391,10 @@ func TestAggregationComputer_CountStar(t *testing.T) {
 		},
 	}
 
-	result := ac.ComputeAggregates(ctx, returnItems)
+	result, err := ac.ComputeAggregates(ctx, returnItems)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Should have COUNT(*) as the key
 	val, exists := result["COUNT(*)"]
@@ -429,7 +435,10 @@ func TestAggregationComputer_UnknownAggregate(t *testing.T) {
 		},
 	}
 
-	result := ac.ComputeAggregates(ctx, returnItems)
+	result, err := ac.ComputeAggregates(ctx, returnItems)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Should return nil for unknown aggregate
 	val, exists := result["MEDIAN(n.age)"]
@@ -648,7 +657,10 @@ func TestAggregationComputer_ComputeGroupedAggregates(t *testing.T) {
 		},
 	}
 
-	results := ac.ComputeGroupedAggregates(ctx, returnItems, groupByExprs)
+	results, err := ac.ComputeGroupedAggregates(ctx, returnItems, groupByExprs)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Should have 2 groups (Engineering and Sales)
 	if len(results) != 2 {

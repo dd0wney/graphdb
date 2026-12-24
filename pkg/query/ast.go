@@ -101,7 +101,8 @@ type ReturnItem struct {
 	Expression *PropertyExpression
 	ValueExpr  Expression // Broader type for function calls; if non-nil, takes precedence
 	Alias      string
-	Aggregate  string // COUNT, SUM, AVG, MIN, MAX, COLLECT
+	Aggregate  string // COUNT, SUM, AVG, MIN, MAX, COLLECT; its argument is Expression or ValueExpr
+	argText    string // the aggregate argument as written, for the column name
 }
 
 // OrderByItem represents ordering specification
