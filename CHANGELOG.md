@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-24
+
+A Cypher string literal keeps its text: up to v1.14.0, a literal with a character outside ASCII was
+stored corrupted. **Upgrade if a query of yours writes such text in a literal**, and read the entry
+below for how to repair stored values, because the upgrade does not change them. A Cypher aggregate
+now takes any expression as its argument, where it dropped most of them with no error. Two entries
+are Breaking: a literal no longer finds the text that it corrupted before, and a fault inside an
+aggregate argument now fails the query. No snapshot or WAL format change.
+
 ### Fixed
 
 - **Breaking: a Cypher string literal corrupted every character outside ASCII.** The lexer read a
@@ -1465,7 +1474,8 @@ Low backlog from the 2026-06-10 security re-audit (#371), across Waves 1–3.
 - 100x concurrency improvement
 - 650x faster LSM read performance
 
-[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.14.0...HEAD
+[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.15.0...HEAD
+[1.15.0]: https://github.com/dd0wney/graphdb/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/dd0wney/graphdb/compare/v1.13.1...v1.14.0
 [1.13.1]: https://github.com/dd0wney/graphdb/compare/v1.13.0...v1.13.1
 [1.13.0]: https://github.com/dd0wney/graphdb/compare/v1.12.0...v1.13.0
