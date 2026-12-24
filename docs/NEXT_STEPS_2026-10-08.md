@@ -239,6 +239,19 @@ Gated on a measurement, so not seeded: Roaring bitmaps (a profile that shows the
 cost) and personalised PageRank (a retrieval test that shows a better answer than the present
 expansion). Out of scope by the user's decision: worst-case optimal joins and MVCC.
 
+### Track G — traversal and graph retrieval over HTTP (added 2026-12-24)
+
+Findings of the obsidian-wiki session, measured on a v1.14.0 server with 2,943 nodes and 200 questions,
+and each confirmed in the code at `ab06b3a`. The first three give a wrong answer with a 200.
+
+1. **D** `v1.4-tenant-registry-persistence` — tenants, quotas and suspensions are lost at a restart.
+2. `v1.4-traverse-breadth-first` — `/traverse` loses nodes with no sign.
+3. `v1.4-retrieve-documented-defaults` — without options, `/v1/retrieve` orders by node ID.
+4. `v1.4-search-index-definitions-persist` — after item 1.
+5. `v1.4-fulltext-any-word-bm25` — its test set is also the measurement that gates personalised
+   PageRank in Track X.
+6. `v1.4-traverse-property-projection`, `v1.4-input-filter-refuses-search-text`.
+
 ### Critical path (proposed)
 
 ~~`implicit-grouping`~~ (#664) → ~~`lock-panic-safety`~~ (#665) → ~~release v1.8.0~~ (2026-10-21)
@@ -248,8 +261,8 @@ expansion). Out of scope by the user's decision: worst-case optimal joins and MV
 item 2~~ (#721) → ~~release v1.12.0~~ (2026-11-07) → ~~release v1.12.1~~ (2026-11-14) → ~~Track E
 item 5~~ (#779) → ~~release v1.13.0~~ (2026-11-30) → ~~release v1.13.1~~ (2026-12-15) → ~~release v1.14.0~~
 (2026-12-15) → ~~release v1.15.0~~ (2026-12-24) → release v1.16.0 (the REST and WAL data-loss fixes
-and #800 are unreleased) → Track C item 3a → Track X item 1
-→ Track W.
+and #800 are unreleased) → Track C item 3a → Track G items 1–3
+→ Track X item 1 → Track W.
 
 Parallel-safe at any time: the small Track S items and the Ulysses asks.
 
