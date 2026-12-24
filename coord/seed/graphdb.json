@@ -1089,6 +1089,42 @@
       "track": "v1.4",
       "status": "pending",
       "title": "storage: on an mmap reopen, rebuildVectorIndexesFromNodes (vector_operations.go:352) walks nodes with forEachNodeUnlocked, which skips a record that does not decode with no report (storage_helpers.go:320-322). The open succeeds, the vector index lacks the node, and no vector query can ever return or report it. Seen while writing the test for v1.4-vector-step-unreadable-row-skipped: with node 2 damaged before the open, VectorSearch returned only nodes 1 and 3 and the open gave no error. Decide (D): refuse the open with ErrRecordUnreadable, or open and record the damaged IDs so a vector query over that index fails. Acceptance: a reopen of an mmap store with one damaged vector-indexed record either fails or makes the vector query fail with ErrRecordUnreadable, seen red first. Read at c50e1e4"
+    },
+    {
+      "id": "v1.4-btree-audit",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "audit(btree): decide whether pkg/btree can carry an ordered property index, before any design. It is a disk-backed B+tree of about 725 lines (tree.go, node.go, pager.go) whose only production importer is pkg/storage/btree_storage.go. Report, with a probe for each: ordered iteration and range scan from a key, delete and page reuse, behaviour under concurrent readers, crash safety (is there a checksum or a WAL?), the largest key, duplicate keys, and speed against the present hash map at 1M keys. Compare with an in-memory B-tree or skip list. Acceptance: a written verdict, use it, extend it or do not use it, with the evidence"
+    },
+    {
+      "id": "v1.4-ordered-index-key-encoding",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "design(storage): specify the key encoding of an ordered property index before code. The present keys cannot serve: valueToKey (pkg/storage/index.go) writes an int as %020d with a bias and a float as %020.6f, so 40 and 40.0 have two keys, floats that differ after the sixth decimal share one, and negative floats sort in the wrong order. The specification must give: (1) one key for 40 and 40.0; (2) one key for -0 and 0; (3) an explicit rule for NaN, which no = or range filter may return and which ORDER BY places above every number; (4) a byte order equal to the number order over int, uint64 and float; (5) a rule above 2^53, where the scan compares an int with a float through float64 (compareNumbers, pkg/query/ast_eval.go), so that equality is not transitive and no single key can copy it; (6) strings, booleans, timestamps and bytes, and mixed types on one key. canonicalFloat (pkg/query/executor_results.go) already groups by rules 1 to 3, so reuse it or say why not. Closes v1.4-cypher-index-equality-int-float and v1.4-float-index-nan-negative-zero when built. Acceptance: a reviewed document with a test table for each rule"
+    },
+    {
+      "id": "v1.4-ordered-property-index",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "feat(storage,query): an ordered property index for range filters, STARTS WITH and ORDER BY ... LIMIT. Today PropertyIndex is a hash map, RangeLookup and PrefixLookup (pkg/storage/index.go) read every key, and Cypher calls neither, so WHERE n.age > 30 is a scan of the label. Acceptance: for each filter the index and the scan return the same rows (extend pkg/query/optimizer_index_oracle_test.go with 40 and 40.0, -0, NaN and values around 2^53), tenant-scoped, a measured gain, and no slower equality lookup"
+    },
+    {
+      "id": "v1.4-optimizer-statistics",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "perf(query): keep counts for the optimiser. estimateCardinality (pkg/query/optimizer.go) fetches every node of a label, over all tenants, to count them, and the join reorder step returns the plan unchanged. Keep a count per tenant and label, then a small histogram per indexed property, and start a pattern from the smallest set. Acceptance: no node fetch in an estimate, no cross-tenant read, the same rows as before on the TCK and the oracle, a measured gain"
+    },
+    {
+      "id": "v1.4-vector-demand-check",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "spike(vector): does any client need GraphDB vector search? Run it after the wiki-graph no-vector-sync follow-up, and before any work on a disk HNSW or int8 vectors. State on 2026-12-24: wiki-graph calls /vector-search in normal use, and a change that removes that is built but not merged. It does not call /v1/retrieve or /hybrid-search. A text search also found vector calls in Ulysses and graphdb-coord, which is not proof of use. For each client find: is the call reached in production, how many vectors, what dimension, how often the store opens, and whether the client could do without. Acceptance: a table per client and one decision, build, defer or drop"
+    },
+    {
+      "id": "v1.4-leiden-communities",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "feat(algorithms): Leiden community detection. Only label propagation exists, which gives less stable groups, and the comment on AlgorithmRequest (pkg/api/types.go) names louvain, which no code implements. CalculateModularity can measure the result. Acceptance: tenant-scoped, stops on a cancelled context, a fixed seed gives a fixed result, every community is connected, modularity not below label propagation on the test graphs"
     }
   ],
   "deps": [
@@ -1155,6 +1191,18 @@
     {
       "from": "v1.4-query-error-hints",
       "to": "v1.4-query-parser-error-position"
+    },
+    {
+      "from": "v1.4-ordered-index-key-encoding",
+      "to": "v1.4-btree-audit"
+    },
+    {
+      "from": "v1.4-ordered-property-index",
+      "to": "v1.4-ordered-index-key-encoding"
+    },
+    {
+      "from": "v1.4-vector-index-rebuild-on-open",
+      "to": "v1.4-vector-demand-check"
     }
   ]
 }
