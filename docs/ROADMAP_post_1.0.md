@@ -2,9 +2,11 @@
 
 **Status:** proposal / living planning doc. Sketches the minor-version line from the
 v1.0.0 GA to the next major (v2.0.0).
-**Current release:** `v1.15.0` (2026-12-24, GPG-signed): a Cypher string literal keeps text outside
-ASCII, which it stored corrupted before, and an aggregate takes any expression as its argument
-(two Breaking changes). `v1.14.0` (2026-12-15): Cypher follows openCypher for
+**Current release:** `v1.16.0` (2026-12-24, GPG-signed): a REST write stores a string in full, a node
+or an edge that the write-ahead log cannot replay is refused, and `POST /query` keeps white space and
+ends a `//` comment at its line (two Breaking changes). `v1.15.0` (2026-12-24): a Cypher string
+literal keeps text outside ASCII, which it stored corrupted before, and an aggregate takes any
+expression as its argument (two Breaking changes). `v1.14.0` (2026-12-15): Cypher follows openCypher for
 `RETURN ... LIMIT 0`, the order and number of `SKIP` and `LIMIT`, and null in `MERGE` and
 `CREATE` (three Breaking changes), and a `vector.similarity` query fails on an unreadable record.
 `v1.13.1` (2026-12-15) was a security patch: a Cypher
