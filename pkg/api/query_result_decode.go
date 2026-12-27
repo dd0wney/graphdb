@@ -25,7 +25,7 @@ import (
 //
 // Recursive and idempotent by construction: each case dispatches on a
 // concrete raw type (storage.Value, *storage.Node, *storage.Edge,
-// []any) and anything that isn't one of those — including this
+// []*storage.Edge, []any) and anything that isn't one of those — including this
 // function's own output, e.g. *NodeResponse — falls through to the
 // default pass-through case. Running it twice is therefore safe.
 func (s *Server) decodeResultRows(ctx context.Context, rows []map[string]any) []map[string]any {
@@ -59,6 +59,15 @@ func (s *Server) decodeResultValue(ctx context.Context, v any) any {
 		return s.nodeToResponse(ctx, val)
 	case *storage.Edge:
 		return s.edgeToResponse(ctx, val)
+	case []*storage.Edge:
+		// A variable-length pattern (-[r:TYPE*1..3]->) binds r to the list
+		// of its links. Each one takes the single-link path above, so a
+		// link has one shape and one masking policy wherever it appears.
+		links := make([]any, len(val))
+		for i, edge := range val {
+			links[i] = s.decodeResultValue(ctx, edge)
+		}
+		return links
 	case []any:
 		// COLLECT() results: decode each element with the same dispatch
 		// so a collected list of nodes/edges/values comes back fully
