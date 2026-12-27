@@ -150,6 +150,35 @@ F3 PR-3a and PR-3b extended masking to both:
   GraphQL response-shaping resolvers
   (`pkg/graphql/masking_hook.go`).
 
+- **`POST /query` projections** — a query can take a value out of its node.
+  `query.ColumnExposures` reads the query text and names the properties
+  behind each result column, and `pkg/api/query_result_masking.go` applies
+  the policy to the finished rows:
+  - A property, also under an alias, through `WITH` or `UNWIND`, inside
+    `COLLECT`, or as `MIN`, `MAX`, `SUM` or `AVG`, gets the strategy of that
+    property. The map of `properties(n)` gets it for each key.
+  - A value calculated from a masked property, for example
+    `substring(p.ssn, 0, 4)` or `p.salary + 1`, becomes `[REDACTED]`, whatever
+    the strategy is. A partial mask on a part of a value would show it.
+  - `COUNT`, `id`, `type`, `labels`, `keys`, `IS NULL` and the `size` of a
+    `COLLECT` show no value and do not change.
+  - A column that the check does not know becomes `[REDACTED]`. That includes
+    the output of `algo.eMeans` and of a procedure that another package
+    registers, and a column that can hold a whole node in one row and another
+    value in the next.
+
+  **This does not stop a user who wants to find a value.** Section 4.3 still
+  holds: a query calculates with the stored values. So a user who can send
+  queries can still
+  - test guesses, also a million in one query
+    (`UNWIND range(1, 1000000) AS g ... WHERE p.salary = g RETURN g`),
+  - count rows that depend on a value
+    (`UNWIND range(1, p.salary) AS i RETURN COUNT(i)`),
+  - copy a value to a property that the policy does not name, with `SET`,
+    `CREATE` or `MERGE`, and read it there, also in the same query.
+
+  To keep a value from a user, do not give that user `POST /query`.
+
 Both surfaces use the same `pkg/masking.Policy` and `pkg/masking.Masker`,
 so adding a new strategy to one path automatically picks it up in the
 other.

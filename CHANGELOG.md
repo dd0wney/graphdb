@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **A masking policy did not cover a property value that `POST /query` returned outside its node.** The
+  policy masked `RETURN p`, but `RETURN p.ssn`, an alias, `COLLECT(p.ssn)`, `properties(p)` and a calculated
+  value such as `toUpper(p.ssn)` gave the stored value. A column that is a property now has the masked
+  value that the node has. A value calculated from a masked property is now `[REDACTED]`. The rows that a
+  query finds, their order and their groups do not change, and a tenant without a policy sees no
+  difference. With `auto_detect`, a calculation on a property with a detected name is redacted too, also when
+  the property holds a number. A policy does not stop a user who can send queries and wants to find a value:
+  `docs/COMPLIANCE.md` 4.4 lists the ways that remain.
+- **The masking strategy `tokenize` could stop the server.** All requests wrote to one map without a lock, so
+  requests at the same time could end the process with `concurrent map writes`. The map also kept each masked
+  value in memory. It is gone, and the tokens are the same as before.
+
 ## [1.16.0] - 2026-12-24
 
 **Upgrade if you write through REST, or if one node or edge can grow to tens of megabytes.** Up to
