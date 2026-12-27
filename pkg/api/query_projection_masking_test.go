@@ -1,0 +1,251 @@
+package api
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/dd0wney/graphdb/pkg/auth"
+	"github.com/dd0wney/graphdb/pkg/masking"
+	"github.com/dd0wney/graphdb/pkg/storage"
+)
+
+const (
+	secretSSN    = "123-45-6789"
+	secretSalary = 918273
+)
+
+// newMaskedQueryServer returns a server with two people and one link in
+// tenant-a, and a function that runs a query there. The policy is not set yet.
+func newMaskedQueryServer(t *testing.T) (*Server, string) {
+	t.Helper()
+	server, cleanup := setupTestServer(t)
+	t.Cleanup(cleanup)
+	seedComplianceTestTenants(t, server)
+	var ids []uint64
+	for _, name := range []string{"Aoife", "Brian"} {
+		ids = append(ids, seedMaskingNode(t, server, "tenant-a", "Person", map[string]storage.Value{
+			"name":   storage.StringValue(name),
+			"ssn":    storage.StringValue(secretSSN),
+			"salary": storage.IntValue(secretSalary),
+		}))
+	}
+	if _, err := server.graph.CreateEdgeWithTenant("tenant-a", ids[0], ids[1], "KNOWS",
+		map[string]storage.Value{"ssn": storage.StringValue(secretSSN)}, 1); err != nil {
+		t.Fatalf("create link: %v", err)
+	}
+	admin, err := server.userStore.CreateUser("root", "RootPassword123!", auth.RoleAdmin)
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	token, err := server.jwtManager.GenerateTokenWithTenant(admin.ID, admin.Username, admin.Role, "tenant-a")
+	if err != nil {
+		t.Fatalf("generate token: %v", err)
+	}
+	return server, token
+}
+
+func setMaskingPolicy(t *testing.T, s *Server, token string, policy maskingPolicyRequest) {
+	t.Helper()
+	if code, body := callMaskingPolicySet(t, s, token, "", policy); code != http.StatusOK {
+		t.Fatalf("set policy: status %d, body %v", code, body)
+	}
+}
+
+// maskedQuery runs a query as tenant-a and returns the body and its rows.
+func maskedQuery(t *testing.T, s *Server, token, query string) (string, []map[string]any) {
+	t.Helper()
+	reqBody, err := json.Marshal(QueryRequest{Query: query})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(string(reqBody)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	rr := httptest.NewRecorder()
+	s.requireAuth(s.withTenant(http.HandlerFunc(s.handleQuery))).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("%s: status %d, body %s", query, rr.Code, rr.Body.String())
+	}
+	var resp QueryResponse
+	body := rr.Body.String()
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		t.Fatalf("%s: decode: %v", query, err)
+	}
+	if len(resp.Rows) == 0 {
+		t.Fatalf("%s: no rows, so the test proves nothing", query)
+	}
+	return body, resp.Rows
+}
+
+// leakedForms returns the forms in which a stored text can reach a response:
+// clear, in base64, and as the decimal bytes that fmt prints for a node.
+func leakedForms(secret string) []string {
+	return []string{
+		secret,
+		base64.StdEncoding.EncodeToString([]byte(secret)),
+		strings.Trim(fmt.Sprintf("%d", []byte(secret)), "[]"),
+	}
+}
+
+// A masked value must not reach the response, whichever expression reads it.
+func TestMasking_Query_NoProjectionShowsAMaskedValue(t *testing.T) {
+	server, token := newMaskedQueryServer(t)
+	setMaskingPolicy(t, server, token, maskingPolicyRequest{Properties: map[string]masking.MaskingStrategy{
+		"ssn": masking.StrategyFull, "salary": masking.StrategyRedact,
+	}})
+
+	queries := []string{
+		"MATCH (p:Person) RETURN p",
+		"MATCH (p:Person) RETURN p.ssn",
+		"MATCH (p:Person) RETURN p.ssn AS name",
+		"MATCH (p:Person) RETURN p.salary",
+		"MATCH (p:Person) RETURN DISTINCT p.ssn",
+		"MATCH (a:Person)-[r:KNOWS]->(b:Person) RETURN r.ssn",
+		"MATCH (p:Person) RETURN COLLECT(p.ssn) AS x",
+		"MATCH (p:Person) RETURN COLLECT(p) AS x",
+		"MATCH (p:Person) RETURN MIN(p.ssn), MAX(p.salary)",
+		"MATCH (p:Person) RETURN AVG(p.salary) AS x",
+		"MATCH (p:Person) WHERE p.name = 'Aoife' RETURN SUM(p.salary) AS x",
+		"MATCH (p:Person) RETURN p.ssn, COUNT(p) AS n",
+		"MATCH (p:Person) RETURN COUNT(p) AS n GROUP BY p.ssn",
+		"MATCH (p:Person) RETURN toLower(p.ssn) AS x",
+		"MATCH (p:Person) RETURN substring(p.ssn, 0, 11) AS x",
+		"MATCH (p:Person) RETURN '' + p.ssn AS x",
+		"MATCH (p:Person) RETURN p.salary + 0 AS x",
+		"MATCH (p:Person) RETURN -(-p.salary) AS x",
+		"MATCH (p:Person) RETURN toString(p.salary) AS x",
+		"MATCH (p:Person) RETURN CASE WHEN p.name = 'Aoife' THEN p.ssn ELSE 'none' END AS x",
+		"MATCH (p:Person) RETURN properties(p) AS x",
+		"MATCH (p:Person) RETURN COLLECT(properties(p)) AS x",
+		"MATCH (p:Person) RETURN toString(p) AS x",
+		"MATCH (p:Person) RETURN toString(properties(p)) AS x",
+		"MATCH (p:Person) WITH p.ssn AS s RETURN s",
+		"MATCH (p:Person) WITH p.ssn AS s WITH s AS t RETURN t AS u",
+		"MATCH (p:Person) WITH properties(p) AS m RETURN m.ssn AS x, m",
+		"MATCH (p:Person) WITH COLLECT(p.ssn) AS every UNWIND every AS one RETURN one",
+		"MATCH (p:Person) WITH COLLECT(p) AS every UNWIND every AS one RETURN one.ssn AS x",
+		"MATCH (p:Person) RETURN p.name AS x UNION ALL MATCH (q:Person) RETURN q.ssn AS y",
+		"MATCH (p:Person) RETURN p.ssn AS x UNION MATCH (q:Person) RETURN q.name AS y",
+		"MATCH (p:Person) RETURN p.name ORDER BY p.ssn",
+		// The first part of a UNION names the columns, also when it has no RETURN.
+		"MERGE (x:Person {name: 'Aoife'}) UNION ALL MATCH (p:Person) RETURN p.ssn AS y",
+		"CALL algo.nodeSimilarity(1, 2) UNION ALL MATCH (p:Person) RETURN p.ssn AS y",
+		"EXPLAIN MATCH (a) RETURN a.name, a.age UNION ALL MATCH (p:Person) RETURN p.ssn AS b, p.salary AS c",
+		"MATCH (q:Person) RETURN q.name AS a UNION ALL CALL algo.nodeSimilarity(1, 2) UNION ALL MATCH (p:Person) RETURN p.ssn AS y",
+		// A procedure can return its arguments.
+		"MATCH (p:Person) CALL algo.shortestPath(p.salary, p.salary)",
+		"MATCH (p:Person) CALL algo.shortestPath(p.salary, p.salary) RETURN path",
+		"MATCH (p:Person) CALL algo.shortestPath(p.salary, p.salary) YIELD path RETURN path",
+		"MATCH (p:Person) CALL algo.shortestPath(p.salary, p.salary) YIELD path UNWIND path AS v RETURN v",
+		// One name for two things.
+		"CALL algo.nodeSimilarity(1, 2) YIELD score MERGE (score:Person {name: 'Aoife'}) RETURN score.ssn AS x",
+		"MATCH (p:Person) WITH MIN(p.ssn) AS a, p.name AS a RETURN a",
+	}
+	for _, query := range queries {
+		t.Run(query, func(t *testing.T) {
+			body, _ := maskedQuery(t, server, token, query)
+			for _, form := range append(leakedForms(secretSSN), fmt.Sprint(secretSalary)) {
+				if strings.Contains(body, form) {
+					t.Fatalf("the response contains a masked value as %q: %s", form, body)
+				}
+			}
+		})
+	}
+}
+
+// A column that is a property has the same masked value as the whole node, for
+// every strategy, so a client can compare the two.
+func TestMasking_Query_ColumnEqualsTheNodeProperty(t *testing.T) {
+	server, token := newMaskedQueryServer(t)
+	for _, strategy := range []masking.MaskingStrategy{
+		masking.StrategyFull, masking.StrategyPartial, masking.StrategyHash,
+		masking.StrategyRedact, masking.StrategyTokenize, masking.StrategyNone,
+	} {
+		t.Run(string(strategy), func(t *testing.T) {
+			setMaskingPolicy(t, server, token, maskingPolicyRequest{Properties: map[string]masking.MaskingStrategy{
+				"ssn": strategy, "salary": strategy,
+			}})
+			_, rows := maskedQuery(t, server, token, "MATCH (p:Person) WHERE p.name = 'Aoife' RETURN p, p.ssn AS a, p.salary AS b, COLLECT(p.ssn) AS c, properties(p) AS d")
+			props := rows[0]["p"].(map[string]any)["properties"].(map[string]any)
+			got := []any{rows[0]["a"], rows[0]["b"], rows[0]["c"], rows[0]["d"]}
+			want := []any{props["ssn"], props["salary"], []any{props["ssn"]}, props}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("columns %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Auto-detection goes by the name of the property and not by the alias.
+func TestMasking_Query_AutoDetectUsesThePropertyName(t *testing.T) {
+	server, token := newMaskedQueryServer(t)
+	setMaskingPolicy(t, server, token, maskingPolicyRequest{AutoDetect: true})
+	body, _ := maskedQuery(t, server, token, "MATCH (p:Person) RETURN p.ssn AS x, toUpper(p.ssn) AS y")
+	if strings.Contains(body, secretSSN) {
+		t.Errorf("the response contains the masked value: %s", body)
+	}
+}
+
+// Masking changes how a value looks. It must not change which rows a query
+// finds, their order, or a column that no policy covers.
+func TestMasking_Query_LeavesTheRestOfTheResultAlone(t *testing.T) {
+	server, token := newMaskedQueryServer(t)
+	queries := []string{
+		"MATCH (p:Person) RETURN p.name, COUNT(p) AS n ORDER BY p.name",
+		"MATCH (p:Person) RETURN COUNT(p.ssn) AS n",
+		"MATCH (p:Person) WHERE p.ssn = '" + secretSSN + "' RETURN toUpper(p.name) AS x ORDER BY p.name",
+		"MATCH (p:Person) WITH p.ssn AS s, p.name AS n WHERE s = '" + secretSSN + "' RETURN n ORDER BY n",
+		"MATCH (p:Person) RETURN id(p), labels(p), keys(p), size(labels(p)) + 1 AS x ORDER BY p.name",
+		"MATCH (a:Person)-[r:KNOWS]->(b:Person) RETURN type(r), a.name = b.name AS same, a = b AS equal",
+		"MATCH (p:Person) RETURN p.ssn IS NOT NULL AS known",
+		"MATCH (p:Person) RETURN p.missing AS x, toUpper(p.missing) AS y",
+		"UNWIND [1, 2] AS n RETURN n, toString(n) AS s",
+		"MATCH (p:Person) RETURN CASE WHEN p.name = 'Aoife' THEN 1 ELSE 2 END AS x ORDER BY p.name",
+		"MATCH (p:Person) WITH COLLECT(p) AS every RETURN size(every) AS n",
+		"MATCH (p:Person) WITH COLLECT(p.ssn) AS every RETURN size(every) AS n",
+		"MATCH (a:Person)-[r:KNOWS*1..2]->(b:Person) RETURN size(r) AS n",
+		"CALL algo.nodeSimilarity(1, 2)",
+		"CALL algo.nodeSimilarity(1, 2) RETURN score + 1 AS n",
+		"CALL algo.nodeSimilarity(1, 2) YIELD score RETURN score + 1 AS n",
+		"MATCH (p:Person) CALL algo.shortestPath(id(p), id(p)) YIELD path RETURN path",
+		"EXPLAIN MATCH (p:Person) RETURN p.ssn",
+		"EXPLAIN MATCH (p:Person) WITH p.ssn AS s RETURN s",
+		"MATCH (p:Person) REMOVE p.missing",
+	}
+	before := map[string][]map[string]any{}
+	for _, query := range queries {
+		_, before[query] = maskedQuery(t, server, token, query)
+	}
+	setMaskingPolicy(t, server, token, maskingPolicyRequest{Properties: map[string]masking.MaskingStrategy{
+		"ssn": masking.StrategyFull, "salary": masking.StrategyRedact,
+	}})
+	for _, query := range queries {
+		t.Run(query, func(t *testing.T) {
+			if _, after := maskedQuery(t, server, token, query); !reflect.DeepEqual(after, before[query]) {
+				t.Errorf("the policy changed the result from %v to %v", before[query], after)
+			}
+		})
+	}
+}
+
+// Two people with one SSN are one DISTINCT row, and a missing value stays null.
+func TestMasking_Query_KeepsRowsAndNulls(t *testing.T) {
+	server, token := newMaskedQueryServer(t)
+	seedMaskingNode(t, server, "tenant-a", "Person", map[string]storage.Value{"name": storage.StringValue("Ciara")})
+	setMaskingPolicy(t, server, token, maskingPolicyRequest{Properties: map[string]masking.MaskingStrategy{"ssn": masking.StrategyFull}})
+
+	_, rows := maskedQuery(t, server, token, "MATCH (p:Person) RETURN DISTINCT p.ssn AS a, toUpper(p.ssn) AS b")
+	if len(rows) != 2 {
+		t.Fatalf("got %d rows, want 2: %v", len(rows), rows)
+	}
+	missing := map[string]any{"a": nil, "b": ""} // toUpper(null) is ""
+	if !reflect.DeepEqual(rows[0], missing) && !reflect.DeepEqual(rows[1], missing) {
+		t.Errorf("want the row %v for the person with no SSN, got %v", missing, rows)
+	}
+}

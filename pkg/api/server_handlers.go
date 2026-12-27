@@ -241,7 +241,9 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		// storage.Value row values to the same decoded JSON shape the
 		// REST /nodes and /edges endpoints already return (#454) —
 		// results.Rows on its own leaks internal storage encoding.
-		Rows:  s.decodeResultRows(r.Context(), results.Rows),
+		// maskResultRows covers the values that a query takes out of their
+		// node, which decodeResultRows cannot recognise.
+		Rows:  s.maskResultRows(r.Context(), parsedQuery, results.Columns, s.decodeResultRows(r.Context(), results.Rows)),
 		Count: results.Count,
 		Time:  time.Since(start).String(),
 	}
