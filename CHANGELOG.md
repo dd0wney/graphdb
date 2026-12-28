@@ -10,6 +10,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Breaking: full-text search split a word at every character outside ASCII.** `bó`, `bé` and `bí` were
+  all the term `b`, so a search for one of them found all three, and a word in Cyrillic or Chinese
+  script was not in the index at all. A word is now a run of letters, digits and combining marks of any
+  script. `POST /search`, the GraphQL search fields, and the full-text part of hybrid search and
+  retrieval had the fault. ASCII text gives the same terms as before.
+  - One letter can be stored as one code point (`ḃ`) or as a base letter and a combining mark. The two
+    forms are now equal in the full-text index and in its queries (Unicode NFC). Stored text does not
+    change, and the full-text index is in memory only, so there is no migration. The LSA index still
+    tells the two forms apart.
+  - Accents still count: `fear` does not find `féar`. A search for an ASCII piece of a word, for example
+    `caf` for `café`, no longer finds it.
+  - A boolean search in GraphQL no longer changes its terms to upper case and back, which turned `ſ` into
+    `s` and `ς` into `σ`. Its operators still match in any case.
+  - The edit distance of a fuzzy search now counts characters and not bytes, so `bo` is one edit from
+    `bó`.
+  - A run of text without spaces, as in Chinese or Japanese, is one word: there is no word segmentation.
+- **Breaking: `POST /query` returned the links of a variable-length pattern in the internal form.**
+  `MATCH (a)-[r:NEXT*1..3]->(b) RETURN r` gave each link with keys such as `FromNodeID` and
+  `TenantID`, and its properties as `{"Type": 0, "Data": "<base64>"}`. Each link in the list, also inside
+  `COLLECT(r)`, now has the same form as a link that is returned alone: `id`, `from_node_id`,
+  `to_node_id`, `type`, `properties`, `weight`. With zero hops (`*0..2`) `r` is now `[]` and not `null`.
+  **The masking policy of a tenant now applies to these links.** Before, the list contained the value
+  that the policy masks. A client that decoded the internal form must read the new one.
+
 ## [1.16.0] - 2026-12-24
 
 **Upgrade if you write through REST, or if one node or edge can grow to tens of megabytes.** Up to

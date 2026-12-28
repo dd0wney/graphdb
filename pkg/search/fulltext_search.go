@@ -1,6 +1,7 @@
 package search
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/dd0wney/graphdb/pkg/storage"
@@ -196,16 +197,22 @@ func (fti *FullTextIndex) containsPhrase(nodeID uint64, terms []string) bool {
 	return false
 }
 
+// The operators match in any case. The query itself keeps its case, because a
+// change to upper case and back would turn "ſ" into "s" and "ς" into "σ".
+var (
+	operatorAND = regexp.MustCompile(`(?i) AND `)
+	operatorOR  = regexp.MustCompile(`(?i) OR `)
+	operatorNOT = regexp.MustCompile(`(?i) NOT `)
+)
+
 // SearchBoolean performs boolean search with AND, OR, NOT operators
 func (fti *FullTextIndex) SearchBoolean(query string) ([]SearchResult, error) {
-	query = strings.ToUpper(query)
-
 	// No boolean operator — delegate to Search before taking a lock. Avoids
 	// the prior double-unlock (manual RUnlock + deferred RUnlock) and the
 	// recursive-RLock footgun that can deadlock when a writer is queued.
-	hasAND := strings.Contains(query, " AND ")
-	hasOR := strings.Contains(query, " OR ")
-	hasNOT := strings.Contains(query, " NOT ")
+	hasAND := operatorAND.MatchString(query)
+	hasOR := operatorOR.MatchString(query)
+	hasNOT := operatorNOT.MatchString(query)
 	if !hasAND && !hasOR && !hasNOT {
 		return fti.Search(query)
 	}
@@ -216,11 +223,11 @@ func (fti *FullTextIndex) SearchBoolean(query string) ([]SearchResult, error) {
 	var results map[uint64]bool
 	switch {
 	case hasAND:
-		results = fti.searchAND(strings.Split(query, " AND "))
+		results = fti.searchAND(operatorAND.Split(query, -1))
 	case hasOR:
-		results = fti.searchOR(strings.Split(query, " OR "))
+		results = fti.searchOR(operatorOR.Split(query, -1))
 	case hasNOT:
-		results = fti.searchNOT(strings.Split(query, " NOT "))
+		results = fti.searchNOT(operatorNOT.Split(query, -1))
 	}
 
 	return fti.scoreResults(results, tokenize(query), 0), nil
@@ -334,7 +341,7 @@ func (fti *FullTextIndex) SearchInProperty(property string, query string) ([]Sea
 			if val, ok := node.Properties[property]; ok {
 				if val.Type == storage.TypeString {
 					if str, err := val.AsString(); err == nil {
-						text := strings.ToLower(str)
+						text := foldText(str)
 						if strings.Contains(text, queryTerm) {
 							matches[nodeID] = true
 						}

@@ -4,6 +4,9 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // scoreResults calculates TF-IDF scores, sorts by score descending, then
@@ -86,23 +89,43 @@ func (fti *FullTextIndex) calculateScore(nodeID uint64, queryTokens []string) fl
 	return score
 }
 
-// tokenize splits text into tokens
+// tokenize splits text into words, in the form that the index stores.
+//
+// A combining mark belongs to the letter before it: not every letter with a
+// mark has a composed form, and in some scripts the vowels are marks. A mark
+// that follows no letter, such as the variation selector of an emoji, is not a
+// word.
 func tokenize(text string) []string {
-	// Simple whitespace tokenization
-	text = strings.ToLower(text)
-	words := strings.FieldsFunc(text, func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	words := strings.FieldsFunc(foldText(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
 	})
-	return words
+	tokens := words[:0]
+	for _, word := range words {
+		if word = strings.TrimLeftFunc(word, unicode.IsMark); word != "" {
+			tokens = append(tokens, word)
+		}
+	}
+	return tokens
 }
 
 // normalize normalizes a term for indexing
 func normalize(term string) string {
-	return strings.ToLower(strings.TrimSpace(term))
+	return strings.TrimSpace(foldText(term))
 }
 
-// levenshteinDistance calculates the edit distance between two strings
-func levenshteinDistance(s1, s2 string) int {
+// foldText returns text in lower case and in composed form (NFC). One letter
+// can arrive as one code point or as a base letter and a combining mark, and
+// both must reach the same index term. The text is composed before the change
+// of case too, because the lower case of "İ" depends on its form.
+func foldText(text string) string {
+	return norm.NFC.String(strings.ToLower(norm.NFC.String(text)))
+}
+
+// levenshteinDistance calculates the edit distance between two strings,
+// counted in code points: a letter outside ASCII is one edit and not one for
+// each of its bytes.
+func levenshteinDistance(text1, text2 string) int {
+	s1, s2 := []rune(text1), []rune(text2)
 	if len(s1) == 0 {
 		return len(s2)
 	}
