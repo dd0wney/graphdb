@@ -12,22 +12,14 @@ func (ms *MatchStep) matchPath(ctx *ExecutionContext, pattern *Pattern, existing
 
 	// Get starting nodes
 	startNodePattern := pattern.Nodes[0]
-	startNodes, err := ms.matchNode(ctx, startNodePattern, existingBinding)
+	startNodes, err := ms.matchingNodes(ctx, startNodePattern, existingBinding)
 	if err != nil {
 		return nil, err
 	}
 
 	// For each starting node, traverse relationships
-	for _, startBinding := range startNodes {
-		nodeInterface, exists := startBinding.bindings[startNodePattern.Variable]
-		if !exists {
-			continue
-		}
-		startNode, ok := nodeInterface.(*storage.Node)
-		if !ok {
-			continue
-		}
-
+	for _, startNode := range startNodes {
+		startBinding := ms.bindNode(existingBinding, startNodePattern, startNode)
 		pathResults, err := ms.traversePath(ctx, startNode, pattern, 0, startBinding)
 		results = append(results, pathResults...)
 		if err != nil {
