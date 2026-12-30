@@ -166,7 +166,8 @@ F3 PR-3a and PR-3b extended masking to both:
   - A value calculated from a masked property, for example
     `substring(p.ssn, 0, 4)`, `p.salary + 1`, `SUM(p.salary)` or
     `AVG(p.salary)`, becomes `[REDACTED]`, whatever the strategy is. A partial
-    mask on a part or on a multiple of a value would show it.
+    mask on a part or on a multiple of a value would show it. An empty text or
+    a `null` stays as it is.
   - `n.similarity_score` of a vector search is calculated from the vector, so
     it becomes `[REDACTED]` when the policy masks that vector property.
   - `COUNT`, `id`, `type`, `labels`, `keys`, `IS NULL` and the `size` of a
@@ -186,7 +187,11 @@ F3 PR-3a and PR-3b extended masking to both:
   - copy a value to a property that the policy does not name, with `SET`,
     `CREATE` or `MERGE`, and read it there, also in the same query.
 
-  To keep a value from a user, do not give that user `POST /query`.
+  `POST /graphql` and `/vector-search` also filter on stored values: a GraphQL
+  `where` with `contains` finds a text one character at a time.
+
+  To keep a value from a user, do not give that user `POST /query`,
+  `POST /graphql`, `/vector-search` or the text search, or do not store it.
 
 - **Not covered: the scores of a search.** The `score` and `distance` of
   `/vector-search` are calculated from the stored vector, also when the policy

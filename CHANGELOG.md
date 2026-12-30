@@ -16,10 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policy masked `RETURN p`, but `RETURN p.ssn`, an alias, `COLLECT(p.ssn)`, `properties(p)` and a calculated
   value such as `toUpper(p.ssn)` gave the stored value. A column that is a property now has the masked
   value that the node has. A value calculated from a masked property, `SUM` and `AVG` included, is now
-  `[REDACTED]`. So is `n.similarity_score` when the policy masks the vector. The rows that a query finds,
-  their order and their groups do not change, and a tenant without a policy sees no difference. With
-  `auto_detect`, a calculation on a property with a detected name is redacted too, also when the property
-  holds a number. A policy does not stop a user who can send queries and wants to find a value:
+  `[REDACTED]`, unless it is empty or `null`. So is `n.similarity_score` when the policy masks the vector.
+  The rows that a query finds, their order and their groups do not change, and a tenant without a policy
+  sees no difference. With `auto_detect`, a calculation on a property with a detected name is redacted too,
+  also when the property holds a number. A policy does not stop a user who can send queries or filters and wants to find a value:
   `docs/COMPLIANCE.md` 4.4 lists the ways that remain.
 - **A masking policy did not cover the text of a search or the properties of a relationship in GraphQL.**
   The `snippet` of `POST /search` and `POST /hybrid-search`, and the `page_content` of `POST /v1/retrieve`,
