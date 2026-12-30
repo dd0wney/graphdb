@@ -100,32 +100,47 @@ func (gs *GraphStorage) writeKeyCheck(engine encryption.EncryptDecrypter) error 
 	return writeFileAtomic(gs.fs, path, data)
 }
 
+// atomicWriteError tells a caller at which side of the rename writeFileAtomic
+// failed. Before the rename the old file is certainly there. At the rename or
+// after it, a restart can show either file.
+type atomicWriteError struct {
+	renameReached bool
+	err           error
+}
+
+func (e *atomicWriteError) Error() string { return e.err.Error() }
+
+func (e *atomicWriteError) Unwrap() error { return e.err }
+
 // writeFileAtomic replaces path with data so a crash leaves the old file or the
 // new one: temp file, fsync, close, rename, then fsync of the parent directory
-// so the rename is durable. It mirrors writeUniquenessRulesLocked.
+// so the rename is durable. It mirrors writeUniquenessRulesLocked. Each error
+// is an *atomicWriteError.
 func writeFileAtomic(fsys vfs.FileSystem, path string, data []byte) error {
 	tmpPath := path + ".new"
+	before := func(err error) error { return &atomicWriteError{err: err} }
+	after := func(err error) error { return &atomicWriteError{renameReached: true, err: err} }
 
 	f, err := fsys.Open(tmpPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, filePermissions)
 	if err != nil {
-		return fmt.Errorf("open %s: %w", tmpPath, err)
+		return before(fmt.Errorf("open %s: %w", tmpPath, err))
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("write %s: %w", tmpPath, err)
+		return before(fmt.Errorf("write %s: %w", tmpPath, err))
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("sync %s: %w", tmpPath, err)
+		return before(fmt.Errorf("sync %s: %w", tmpPath, err))
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", tmpPath, err)
+		return before(fmt.Errorf("close %s: %w", tmpPath, err))
 	}
 	if err := fsys.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename %s to %s: %w", tmpPath, path, err)
+		return after(fmt.Errorf("rename %s to %s: %w", tmpPath, path, err))
 	}
 	if err := vfs.SyncParentDir(fsys, path); err != nil {
-		return fmt.Errorf("sync data directory after publishing %s: %w", path, err)
+		return after(fmt.Errorf("sync data directory after publishing %s: %w", path, err))
 	}
 	return nil
 }
