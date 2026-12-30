@@ -53,6 +53,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   always accepted, so the refusal protected nothing. The filter no longer reads the content of a literal.
   It still refuses these patterns outside a literal, and a null byte everywhere. **A client that shows
   stored text in a web page must escape it**, as before.
+- **A deleted tenant could become active again.** `PUT /api/v1/tenants/{id}` and `POST .../suspend`
+  accepted a deleted tenant, and an `activate` after a `suspend` then succeeded. A delete is now final:
+  `PUT`, `suspend` and `activate` on a deleted tenant answer 409 (before: 200, or 400 for `activate`). A
+  second `DELETE` still answers 200. In the Go library, `TenantStore.Update`, `Suspend` and `Activate`
+  return `ErrTenantDeleted`, and `Update` with an empty `Status` keeps the stored status.
+- **`PUT /api/v1/tenants/{id}` raced with every request that read the tenant.** It wrote to the stored
+  record in place. Each change now stores a new record, so a pointer from `TenantStore.Get` or `List`
+  does not change after the call.
+- **An administrator could not reactivate the `default` tenant.** After a suspend, every request of an
+  administrator without another tenant answered 403, `activate` too. On `/api/v1/tenants/{id}` and the two
+  masking-policy routes, an administrator now passes without the status check of their own tenant. All other
+  routes, and all other users, have the same check as before.
+  - A policy can now be set on a suspended tenant (before: 403). A policy for a tenant that does not exist
+    is still refused with 403, and for a deleted tenant the answer is 409 (before: 403).
+  - `POST /api/v1/tenants` accepts `"status": "suspended"`, so that a tenant can get its masking policy
+    before it accepts data. Any value other than `active` or `suspended` answers 400 (before: the field was
+    ignored).
 
 ## [1.16.1] - 2026-12-30
 

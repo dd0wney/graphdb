@@ -22,6 +22,9 @@ type TenantCreateRequest struct {
 	Description string              `json:"description,omitempty"`
 	Quota       *tenant.TenantQuota `json:"quota,omitempty"`
 	Metadata    map[string]string   `json:"metadata,omitempty"`
+	// Status is "active" (the default) or "suspended". A suspended tenant can
+	// get its masking policy before it accepts a data request.
+	Status string `json:"status,omitempty"`
 }
 
 // TenantUpdateRequest represents a request to update a tenant
@@ -88,18 +91,26 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	status := tenant.TenantStatus(req.Status)
+	switch status {
+	case "", tenant.TenantStatusActive, tenant.TenantStatusSuspended:
+	default:
+		s.respondError(w, http.StatusBadRequest, `Status must be "active" or "suspended"`)
+		return
+	}
+
 	// Create tenant
 	t := &tenant.Tenant{
 		ID:          req.ID,
 		Name:        req.Name,
 		Description: req.Description,
-		Status:      tenant.TenantStatusActive,
+		Status:      status, // Create makes an empty status active
 		Quota:       req.Quota,
 		Metadata:    req.Metadata,
 	}
 
 	if err := s.tenantStore.Create(t); err != nil {
-		if strings.Contains(err.Error(), "already exists") {
+		if errors.Is(err, tenant.ErrTenantExists) {
 			s.respondError(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -219,22 +230,32 @@ func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Update fields
+	// Change a copy: other requests read the stored record without a lock.
+	changed := *existing
+	// No status in the copy: Update then keeps the stored one, also when a
+	// suspend arrived after the Get.
+	changed.Status = ""
 	if req.Name != "" {
-		existing.Name = req.Name
+		changed.Name = req.Name
 	}
 	if req.Description != "" {
-		existing.Description = req.Description
+		changed.Description = req.Description
 	}
 	if req.Quota != nil {
-		existing.Quota = req.Quota
+		changed.Quota = req.Quota
 	}
 	if req.Metadata != nil {
-		existing.Metadata = req.Metadata
+		changed.Metadata = req.Metadata
 	}
 
-	if err := s.tenantStore.Update(existing); err != nil {
-		s.respondError(w, http.StatusBadRequest, err.Error())
+	if err := s.tenantStore.Update(&changed); err != nil {
+		s.respondTenantChangeError(w, err)
+		return
+	}
+
+	updated, err := s.tenantStore.Get(tenantID)
+	if err != nil {
+		s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "read updated tenant"))
 		return
 	}
 
@@ -251,9 +272,7 @@ func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
 		UserAgent:    r.UserAgent(),
 	})
 
-	// Update() refreshes UpdatedAt on the same pointer Get returned (see
-	// pkg/tenant/store.go), so existing already reflects the persisted state.
-	s.respondJSON(w, http.StatusOK, tenantToResponse(existing))
+	s.respondJSON(w, http.StatusOK, tenantToResponse(updated))
 }
 
 // handleDeleteTenant handles DELETE /tenants/{id} (admin only)
@@ -472,11 +491,7 @@ func (s *Server) handleSuspendTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.tenantStore.Suspend(tenantID); err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			s.respondError(w, http.StatusNotFound, "Tenant not found")
-			return
-		}
-		s.respondError(w, http.StatusBadRequest, err.Error())
+		s.respondTenantChangeError(w, err)
 		return
 	}
 
@@ -524,11 +539,7 @@ func (s *Server) handleActivateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.tenantStore.Activate(tenantID); err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			s.respondError(w, http.StatusNotFound, "Tenant not found")
-			return
-		}
-		s.respondError(w, http.StatusBadRequest, err.Error())
+		s.respondTenantChangeError(w, err)
 		return
 	}
 
@@ -550,6 +561,18 @@ func (s *Server) handleActivateTenant(w http.ResponseWriter, r *http.Request) {
 		"message": "Tenant activated",
 		"id":      tenantID,
 	})
+}
+
+// respondTenantChangeError answers for a change that the tenant store refused.
+func (s *Server) respondTenantChangeError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, tenant.ErrTenantNotFound):
+		s.respondError(w, http.StatusNotFound, "Tenant not found")
+	case errors.Is(err, tenant.ErrTenantDeleted):
+		s.respondError(w, http.StatusConflict, err.Error())
+	default:
+		s.respondError(w, http.StatusBadRequest, err.Error())
+	}
 }
 
 // tenantToResponse converts a tenant to API response format

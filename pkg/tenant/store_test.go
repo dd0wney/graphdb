@@ -324,6 +324,83 @@ func TestTenantStore_Update(t *testing.T) {
 	}
 }
 
+func TestTenantStore_DeleteIsFinal(t *testing.T) {
+	store := NewTenantStore()
+	if err := store.Create(&Tenant{ID: "acme", Name: "Acme Corp"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := store.Delete("acme"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	changes := map[string]func() error{
+		"Update": func() error {
+			return store.Update(&Tenant{ID: "acme", Name: "Acme Again", Status: TenantStatusActive})
+		},
+		"Suspend":  func() error { return store.Suspend("acme") },
+		"Activate": func() error { return store.Activate("acme") },
+	}
+	for name, change := range changes {
+		if err := change(); !errors.Is(err, ErrTenantDeleted) {
+			t.Errorf("%s of a deleted tenant = %v, want ErrTenantDeleted", name, err)
+		}
+	}
+
+	if _, err := store.GetActive("acme"); !errors.Is(err, ErrTenantDeleted) {
+		t.Errorf("GetActive = %v, want ErrTenantDeleted", err)
+	}
+}
+
+func TestTenantStore_ChangesDoNotTouchAHeldRecord(t *testing.T) {
+	store := NewTenantStore()
+	if err := store.Create(&Tenant{ID: "acme", Name: "Acme Corp"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	changes := []struct {
+		name   string
+		change func() error
+	}{
+		{"Update", func() error {
+			return store.Update(&Tenant{ID: "acme", Name: "Acme Two", Status: TenantStatusActive})
+		}},
+		{"Suspend", func() error { return store.Suspend("acme") }},
+		{"Activate", func() error { return store.Activate("acme") }},
+		{"Delete", func() error { return store.Delete("acme") }},
+	}
+	for _, c := range changes {
+		held, err := store.Get("acme")
+		if err != nil {
+			t.Fatalf("Get before %s: %v", c.name, err)
+		}
+		before := *held
+		if err := c.change(); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if held.Name != before.Name || held.Status != before.Status || held.UpdatedAt != before.UpdatedAt {
+			t.Errorf("%s changed a held record: %q/%s -> %q/%s", c.name, before.Name, before.Status, held.Name, held.Status)
+		}
+	}
+}
+
+// An update that carries no status must keep the stored one. A caller that
+// holds a copy from before a Suspend would else put the old status back.
+func TestTenantStore_UpdateWithoutStatusKeepsStatus(t *testing.T) {
+	store := NewTenantStore()
+	if err := store.Create(&Tenant{ID: "acme", Name: "Acme Corp"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := store.Suspend("acme"); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if err := store.Update(&Tenant{ID: "acme", Name: "Acme Two"}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if _, err := store.GetActive("acme"); !errors.Is(err, ErrTenantSuspended) {
+		t.Errorf("GetActive = %v, want ErrTenantSuspended", err)
+	}
+}
+
 func TestTenantStore_Delete(t *testing.T) {
 	store := NewTenantStore()
 
