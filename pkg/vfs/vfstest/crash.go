@@ -1,6 +1,7 @@
 package vfstest
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -58,11 +59,16 @@ type CrashFS struct {
 	base vfs.FileSystem
 	name string
 
-	// mu is taken before any crashNode.mu, never after one.
+	// mu covers each operation completely, the call to base included, so that
+	// nothing reaches the disk after the cut and no write slips in between an
+	// fsync and the record of it.
 	mu     sync.Mutex
 	nodes  map[string]*crashNode // by cleaned current path
 	rnd    *rand.Rand
 	policy CrashPolicy
+
+	loseDirEntries bool
+	dirChanges     []dirChange // oldest first; empty unless loseDirEntries
 
 	// crashAt fires the power cut on the N-th I/O operation, which is the
 	// sweep SQLite describes: "make a snapshot of its state on the N-th system
@@ -105,43 +111,28 @@ func (c *CrashFS) Crashed() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.cr
 // Ops reports how many I/O operations reached the driver.
 func (c *CrashFS) Ops() int { c.mu.Lock(); defer c.mu.Unlock(); return c.ops }
 
-// gate counts an operation and reports whether the caller should be refused.
-// It fires the cut on the N-th operation and refuses everything after.
-func (c *CrashFS) gate() (refuse bool, fire bool) {
-	c.mu.Lock()
+// stepLocked counts one operation. It returns ErrPowerLoss when the cut has
+// happened, or happens on this operation. Caller holds c.mu.
+func (c *CrashFS) stepLocked() error {
 	if c.crashed {
-		c.mu.Unlock()
-		return true, false
+		return ErrPowerLoss
 	}
 	c.ops++
-	if c.crashAt > 0 && c.ops == c.crashAt {
-		c.crashed = true
-		c.mu.Unlock()
-		return true, true
-	}
-	c.mu.Unlock()
-	return false, false
-}
-
-// step counts one operation, and returns ErrPowerLoss when the cut has happened
-// or happens now.
-func (c *CrashFS) step() error {
-	refuse, fire := c.gate()
-	if !refuse {
+	if c.crashAt == 0 || c.ops != c.crashAt {
 		return nil
 	}
-	if fire {
-		if _, err := c.Crash(); err != nil {
-			return err
-		}
+	c.crashed = true
+	if _, err := c.crashLocked(); err != nil {
+		return err
 	}
 	return ErrPowerLoss
 }
 
-// afterCut refuses an operation that is not counted. Without it, the cleanup of
-// a process that no longer exists would still change the disk under test.
-func (c *CrashFS) afterCut() error {
-	if c.Crashed() {
+// aliveLocked refuses an operation that is not counted. Without it, the cleanup
+// of a process that no longer exists would still change the disk under test.
+// Caller holds c.mu.
+func (c *CrashFS) aliveLocked() error {
+	if c.crashed {
 		return ErrPowerLoss
 	}
 	return nil
@@ -156,13 +147,16 @@ func (c *CrashFS) SetPolicy(p CrashPolicy) {
 
 // Crash simulates a power cut across every file the driver opened.
 //
-// It returns the number of files it damaged, so a caller can assert that the
-// crash actually reached something. A crash test whose crash touched no file
-// passes for the wrong reason.
+// It returns the number of files it damaged plus the number of directory changes
+// it undid, so a caller can assert that the crash actually reached something. A
+// crash test whose crash touched nothing passes for the wrong reason.
 func (c *CrashFS) Crash() (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.crashLocked()
+}
 
+func (c *CrashFS) crashLocked() (int, error) {
 	// Sorted, because the damage is drawn from one random sequence: in map order
 	// the same seed would hand each file a different part of it on every run.
 	paths := make([]string, 0, len(c.nodes))
@@ -182,7 +176,10 @@ func (c *CrashFS) Crash() (int, error) {
 		}
 		touched++
 	}
-	return touched, nil
+	// After the data: a file must go back to its old name with the bytes that
+	// survived, not with the ones that were lost.
+	undone, err := c.undoDirChangesLocked()
+	return touched + undone, err
 }
 
 // rewrite replaces the content of path on the base filesystem.
@@ -210,12 +207,23 @@ func (c *CrashFS) rewrite(path string, content []byte) error {
 }
 
 func (c *CrashFS) Open(name string, flag int, perm os.FileMode) (vfs.File, error) {
-	if err := c.step(); err != nil {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.stepLocked(); err != nil {
 		return nil, err
+	}
+	path := filepath.Clean(name)
+	creates := false
+	if c.loseDirEntries && flag&os.O_CREATE != 0 {
+		_, err := c.base.Stat(path)
+		creates = errors.Is(err, os.ErrNotExist)
 	}
 	inner, err := c.base.Open(name, flag, perm)
 	if err != nil {
 		return nil, err
+	}
+	if creates {
+		c.recordCreateLocked(path)
 	}
 	info, err := c.base.Stat(name)
 	if err != nil {
@@ -223,9 +231,9 @@ func (c *CrashFS) Open(name string, flag int, perm os.FileMode) (vfs.File, error
 		return nil, fmt.Errorf("crash driver stat %s: %w", name, err)
 	}
 	if info.IsDir() {
-		return &crashDir{File: inner, fs: c}, nil
+		return &crashDir{File: inner, fs: c, path: path}, nil
 	}
-	node, err := c.openNode(filepath.Clean(name), flag&os.O_TRUNC != 0)
+	node, err := c.openNodeLocked(path, flag&os.O_TRUNC != 0)
 	if err != nil {
 		_ = inner.Close()
 		return nil, err
@@ -233,12 +241,10 @@ func (c *CrashFS) Open(name string, flag int, perm os.FileMode) (vfs.File, error
 	return &crashFile{File: inner, fs: c, node: node, appends: flag&os.O_APPEND != 0}, nil
 }
 
-// openNode returns the record for path. A file that the driver sees for the
-// first time is durable as it stands, so it still has a state to roll back to
-// if nobody ever syncs it.
-func (c *CrashFS) openNode(path string, truncated bool) (*crashNode, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// openNodeLocked returns the record for path. A file that the driver sees for
+// the first time is durable as it stands, so it still has a state to roll back
+// to if nobody ever syncs it.
+func (c *CrashFS) openNodeLocked(path string, truncated bool) (*crashNode, error) {
 	if node, ok := c.nodes[path]; ok {
 		if truncated {
 			node.truncate(0)
@@ -268,52 +274,67 @@ func (c *CrashFS) readNode(path string) (*crashNode, error) {
 }
 
 func (c *CrashFS) Remove(name string) error {
-	if err := c.afterCut(); err != nil {
-		return err
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.base.Remove(name); err != nil {
+	path := filepath.Clean(name)
+	if c.loseDirEntries {
+		return c.removeUndoablyLocked(path)
+	}
+	if err := c.aliveLocked(); err != nil {
 		return err
 	}
-	delete(c.nodes, filepath.Clean(name))
+	if err := c.base.Remove(path); err != nil {
+		return err
+	}
+	delete(c.nodes, path)
 	return nil
 }
 
 func (c *CrashFS) Rename(oldpath, newpath string) error {
-	if err := c.afterCut(); err != nil {
-		return err
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.base.Rename(oldpath, newpath); err != nil {
+	from, to := filepath.Clean(oldpath), filepath.Clean(newpath)
+	if c.loseDirEntries {
+		return c.renameUndoablyLocked(from, to)
+	}
+	if err := c.aliveLocked(); err != nil {
 		return err
 	}
-	c.moveNode(filepath.Clean(oldpath), filepath.Clean(newpath))
-	return nil
+	return c.renameLocked(from, to)
 }
 
-// moveNode makes the record follow the file. Caller holds c.mu.
-func (c *CrashFS) moveNode(from, to string) {
+// renameLocked renames a file on the base, and its record with it.
+func (c *CrashFS) renameLocked(from, to string) error {
+	if err := c.base.Rename(from, to); err != nil {
+		return err
+	}
 	node, ok := c.nodes[from]
 	delete(c.nodes, from)
 	delete(c.nodes, to)
 	if ok {
 		c.nodes[to] = node
 	}
+	return nil
 }
 
 func (c *CrashFS) Stat(name string) (os.FileInfo, error) { return c.base.Stat(name) }
 
 func (c *CrashFS) MkdirAll(p string, m os.FileMode) error {
-	if err := c.afterCut(); err != nil {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.loseDirEntries {
+		return c.mkdirAllUndoablyLocked(filepath.Clean(p), m)
+	}
+	if err := c.aliveLocked(); err != nil {
 		return err
 	}
 	return c.base.MkdirAll(p, m)
 }
 
 func (c *CrashFS) ReadDir(name string) ([]os.DirEntry, error) {
-	if err := c.step(); err != nil {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.stepLocked(); err != nil {
 		return nil, err
 	}
 	return c.base.ReadDir(name)
@@ -328,21 +349,19 @@ type segment struct {
 }
 
 // crashNode is what the driver knows about one file, whatever its name is now
-// and however many handles are open on it.
+// and however many handles are open on it. CrashFS.mu covers it.
 type crashNode struct {
-	mu       sync.Mutex
 	durable  []byte
 	unsynced []segment
 }
 
-// recordLocked keeps a copy of a write that no Sync has covered. Caller holds
-// n.mu.
-func (n *crashNode) recordLocked(off int64, p []byte) {
+// record keeps a copy of a write that no Sync has covered.
+func (n *crashNode) record(off int64, p []byte) {
 	n.unsynced = append(n.unsynced, segment{off: off, data: append([]byte(nil), p...)})
 }
 
 // replay applies segs to the durable content. A write past the end extends the
-// file, which is what a filesystem does. Caller holds n.mu.
+// file, which is what a filesystem does.
 func (n *crashNode) replay(segs []segment) []byte {
 	out := append([]byte(nil), n.durable...)
 	for _, seg := range segs {
@@ -356,12 +375,6 @@ func (n *crashNode) replay(segs []segment) []byte {
 
 // truncate makes size the durable length and drops the writes beyond it.
 func (n *crashNode) truncate(size int64) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.truncateLocked(size)
-}
-
-func (n *crashNode) truncateLocked(size int64) {
 	resized := make([]byte, size)
 	copy(resized, n.durable)
 	n.durable = resized
@@ -384,8 +397,6 @@ func (n *crashNode) truncateLocked(size int64) {
 // can tell a crash that damaged something from one that found nothing to
 // damage.
 func (n *crashNode) crash(policy CrashPolicy, rnd *rand.Rand) (content []byte, damaged bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	if len(n.unsynced) == 0 {
 		return n.durable, false
 	}
@@ -418,12 +429,11 @@ type crashFile struct {
 }
 
 func (f *crashFile) Write(p []byte) (int, error) {
-	if err := f.fs.step(); err != nil {
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
+	if err := f.fs.stepLocked(); err != nil {
 		return 0, err
 	}
-	f.node.mu.Lock()
-	defer f.node.mu.Unlock()
-
 	// Asked of the handle, because a Read moves it too and an append ignores it.
 	whence := io.SeekCurrent
 	if f.appends {
@@ -434,62 +444,46 @@ func (f *crashFile) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	n, err := f.File.Write(p)
-	f.node.recordLocked(off, p[:n])
+	f.node.record(off, p[:n])
 	return n, err
 }
 
 func (f *crashFile) WriteAt(p []byte, off int64) (int, error) {
-	if err := f.fs.step(); err != nil {
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
+	if err := f.fs.stepLocked(); err != nil {
 		return 0, err
 	}
-	f.node.mu.Lock()
-	defer f.node.mu.Unlock()
 	n, err := f.File.WriteAt(p, off)
-	f.node.recordLocked(off, p[:n])
+	f.node.record(off, p[:n])
 	return n, err
 }
 
 func (f *crashFile) Truncate(size int64) error {
-	if err := f.fs.afterCut(); err != nil {
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
+	if err := f.fs.aliveLocked(); err != nil {
 		return err
 	}
-	f.node.mu.Lock()
-	defer f.node.mu.Unlock()
 	if err := f.File.Truncate(size); err != nil {
 		return err
 	}
-	f.node.truncateLocked(size)
+	f.node.truncate(size)
 	return nil
 }
 
 func (f *crashFile) Sync() error {
+	f.fs.mu.Lock()
+	defer f.fs.mu.Unlock()
 	// The cut lands BEFORE the fsync commits, which is the interesting moment:
 	// the caller believes it is making data durable and the power goes.
-	if err := f.fs.step(); err != nil {
+	if err := f.fs.stepLocked(); err != nil {
 		return err
 	}
-	// Held across the fsync, so a write that arrives during it is not counted as
-	// synced.
-	f.node.mu.Lock()
-	defer f.node.mu.Unlock()
 	if err := f.File.Sync(); err != nil {
 		return err
 	}
 	f.node.durable = f.node.replay(f.node.unsynced)
 	f.node.unsynced = nil
 	return nil
-}
-
-// crashDir is an open directory. Its Sync is an operation of its own, so a cut
-// can land on it.
-type crashDir struct {
-	vfs.File
-	fs *CrashFS
-}
-
-func (d *crashDir) Sync() error {
-	if err := d.fs.step(); err != nil {
-		return err
-	}
-	return d.File.Sync()
 }
