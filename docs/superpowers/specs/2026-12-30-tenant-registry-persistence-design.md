@@ -207,7 +207,7 @@ The sweep opens the store on the real file system and then switches to the simul
 
 The repair: directories can be opened and synced, the data follows a file through a rename, and each directory keeps an ordered list of changes that are not safe yet. A power cut undoes the data first and then the directory changes, the newest first. The undo is an option, so the present tests stay as they are. The tool gets tests for its own mistakes.
 
-**CI does not run the tests of 43 packages.** `TEST_PKGS` in the `Makefile` omits them. Examples are `pkg/tenant`, `pkg/masking`, `pkg/backup`, `pkg/auth` and `pkg/encryption`. The log of the last green run on `main` (52668360487) shows tests of 15 packages only. All omitted packages pass on the development machine, in 24 seconds together. The first pull request replaces the list with `./pkg/... ./cmd/...`, so a new package cannot be forgotten.
+**CI does not run the tests of 44 packages** (one of them, `pkg/vector`, had a single test in a different job). `TEST_PKGS` in the `Makefile` omits them. Examples are `pkg/tenant`, `pkg/masking`, `pkg/backup`, `pkg/auth` and `pkg/encryption`. The log of the last green run on `main` (52668360487) shows tests of 15 packages only. All omitted packages pass on the development machine, in 24 seconds together. The first pull request replaces the list with `./pkg/... ./cmd/...`, so a new package cannot be forgotten.
 
 ## Order of the work
 
@@ -236,6 +236,7 @@ Names of types and functions, the split into files, the exact text of messages, 
 
 ## Found on the way, separate work
 
+- **Repaired in #814.** An older snapshot could replace a newer one after `CompactWAL` or `Close` had shortened the WAL. A snapshot after `Close` could empty an mmap store. A snapshot could empty a WAL that held one write more than the snapshot. Each of the three lost confirmed data with no message, and a test showed each of them.
 - `rules.json` has no hash, no marker and no fsync at the start, and it accepts a write after `Close`.
 - A crash during `SetEncryption` can lock out both keys. Only library users can reach this.
 - A new WAL file gets no fsync of its directory (`wal.go:58`). By the POSIX rules, the first confirmed writes of a new store can go away after a power cut. Not measured.
