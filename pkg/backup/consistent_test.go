@@ -14,6 +14,7 @@ import (
 	"github.com/dd0wney/graphdb/pkg/backup"
 	"github.com/dd0wney/graphdb/pkg/storage"
 	"github.com/dd0wney/graphdb/pkg/vfs"
+	"github.com/dd0wney/graphdb/pkg/vfs/vfstest"
 )
 
 var snapshotModes = []struct {
@@ -65,15 +66,15 @@ func restore(t *testing.T, archive []byte, mmap bool) *storage.GraphStorage {
 	return gs
 }
 
-// openHeld opens the backup files the way POST /admin/backup does: the
-// snapshot and the open of the files, with no WAL compaction between them.
+// openHeld opens the backup files the way POST /admin/backup does: a snapshot,
+// and then the open of all files with no cut of the WAL between them.
 func openHeld(t *testing.T, gs *storage.GraphStorage, dir string) *backup.Source {
 	t.Helper()
 	var src *backup.Source
+	if err := gs.Snapshot(); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
 	err := gs.HoldWALCompaction(func() (err error) {
-		if err = gs.Snapshot(); err != nil {
-			return err
-		}
 		src, err = backup.OpenSource(vfs.OS(), dir)
 		return err
 	})
@@ -309,31 +310,58 @@ func TestBackup_AbsentParts(t *testing.T) {
 	}
 }
 
+// Each call here cuts the WAL. One that runs between the open of the snapshot
+// and the open of the WAL leaves a gap in the archive.
 func TestHoldWALCompaction_Blocks(t *testing.T) {
-	gs := mustOpenStore(t, t.TempDir(), true)
-	defer func() { _ = gs.Close() }()
-	createNode(t, gs)
+	for name, tc := range map[string]struct {
+		cut    func(*storage.GraphStorage) error
+		poison bool // Snapshot cuts only a WAL whose fsync failed
+	}{
+		"CompactWAL":               {cut: (*storage.GraphStorage).CompactWAL},
+		"Close":                    {cut: (*storage.GraphStorage).Close},
+		"DeleteAllNodes":           {cut: (*storage.GraphStorage).DeleteAllNodes},
+		"Snapshot after a failure": {cut: (*storage.GraphStorage).Snapshot, poison: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			faults := vfstest.NewFaults(vfs.OS(), "hold")
+			cfg := storage.DefaultStorageConfig(t.TempDir())
+			cfg.FS = faults
+			gs, err := storage.NewGraphStorageWithConfig(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = gs.Close() }()
+			createNode(t, gs)
+			if tc.poison {
+				faults.FailSync(vfstest.Once)
+				if _, err := gs.CreateNode([]string{"P"}, nil); !errors.Is(err, storage.ErrWALWriteFailed) {
+					t.Fatalf("create with a failed fsync: %v", err)
+				}
+			}
 
-	sentinel := errors.New("fn failed")
-	compacted := make(chan error, 1)
-	err := gs.HoldWALCompaction(func() error {
-		go func() { compacted <- gs.CompactWAL() }()
-		select {
-		case err := <-compacted:
-			t.Errorf("CompactWAL returned while fn ran: %v", err)
-		case <-time.After(200 * time.Millisecond):
-		}
-		return sentinel
-	})
-	if !errors.Is(err, sentinel) {
-		t.Errorf("error: got %v, want the error of fn", err)
-	}
-	select {
-	case err := <-compacted:
-		if err != nil {
-			t.Errorf("CompactWAL after fn: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("CompactWAL did not run after fn returned an error")
+			sentinel := errors.New("fn failed")
+			done := make(chan error, 1)
+			err = gs.HoldWALCompaction(func() error {
+				go func() { done <- tc.cut(gs) }()
+				select {
+				case err := <-done:
+					t.Errorf("it returned while fn ran: %v", err)
+					done <- err
+				case <-time.After(200 * time.Millisecond):
+				}
+				return sentinel
+			})
+			if !errors.Is(err, sentinel) {
+				t.Errorf("error: got %v, want the error of fn", err)
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("after fn: %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("it did not run after fn returned an error")
+			}
+		})
 	}
 }

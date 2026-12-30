@@ -46,7 +46,7 @@ func (gs *GraphStorage) Snapshot() error {
 	// failure is direct evidence that its unflushed-or-unconfirmed tail is
 	// not reliably on disk — and the next open then refuses with
 	// ErrWALBehindSnapshot (graphdb:v1.4-boundary-lsn-downgrade-guard).
-	return gs.truncateActiveWAL()
+	return gs.HoldWALCompaction(gs.truncateActiveWAL)
 }
 
 // compressEdgeListsForSnapshot is the gs.mu.Lock section of
@@ -602,6 +602,10 @@ func (gs *GraphStorage) Close() error {
 	if !gs.closed.CompareAndSwap(false, true) {
 		return fmt.Errorf("storage already closed")
 	}
+
+	// Held to the end: Close cuts the WAL and then closes the file.
+	gs.compactMu.Lock()
+	defer gs.compactMu.Unlock()
 
 	// Snapshot first, and do NOT return early when it refuses. Munmap is not
 	// managed by the garbage collector and the WAL holds a file handle, while

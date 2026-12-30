@@ -164,12 +164,13 @@ func (gs *GraphStorage) raiseWALLSNToSnapshotBoundary() {
 	}
 }
 
-// HoldWALCompaction runs fn while no CompactWAL can run, and returns the error
-// of fn. A backup needs it: a compaction between the moment it opens the
-// snapshot and the moment it opens the WAL drops confirmed entries that the
+// HoldWALCompaction runs fn while nothing can remove entries from the WAL, and
+// returns the error of fn. A backup needs it: a cut between the moment it opens
+// the snapshot and the moment it opens the WAL drops confirmed entries that the
 // snapshot it holds does not cover, so they reach neither file.
 //
-// fn must not call CompactWAL or HoldWALCompaction: compactMu is not reentrant.
+// Writes continue while fn runs. fn must not call CompactWAL, Snapshot,
+// DeleteAllNodes, Close or HoldWALCompaction: compactMu is not reentrant.
 func (gs *GraphStorage) HoldWALCompaction(fn func() error) error {
 	gs.compactMu.Lock()
 	defer gs.compactMu.Unlock()

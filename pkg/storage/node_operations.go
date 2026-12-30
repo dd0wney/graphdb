@@ -1111,7 +1111,7 @@ func (gs *GraphStorage) ForEachNode(fn func(*Node) bool) {
 // Intended for full-reload scenarios where the caller will repopulate the graph
 // immediately after.
 func (gs *GraphStorage) DeleteAllNodes() error {
-	if err := gs.clearAllUnderLock(); err != nil {
+	if err := gs.HoldWALCompaction(gs.clearAllUnderLock); err != nil {
 		return err
 	}
 

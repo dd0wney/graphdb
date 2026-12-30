@@ -6,19 +6,18 @@ import (
 	"github.com/dd0wney/graphdb/pkg/vfs"
 )
 
-// openBackupSource flushes a snapshot and opens the files of the backup. The
+// openBackupSource writes a snapshot and opens the files of the backup. The
 // archive logic lives in pkg/backup so offline tooling can reuse it without
 // importing the HTTP server.
 //
-// No WAL compaction can run between the two steps, so the files are of one
-// moment. The snapshot is under the same hold because storage does not order it
-// against a compaction: the two write one temporary file, and an older capture
-// can replace the snapshot that a compaction wrote before it cut the WAL.
+// The open runs under a hold, because a cut of the WAL between the open of the
+// snapshot and the open of the WAL would leave a gap between the two. The
+// snapshot needs no hold: a newer one in its place is as good.
 func openBackupSource(graph *storage.GraphStorage, dataDir string) (src *backup.Source, err error) {
-	err = graph.HoldWALCompaction(func() error {
-		if err := graph.Snapshot(); err != nil {
-			return err
-		}
+	if err := graph.Snapshot(); err != nil {
+		return nil, err
+	}
+	err = graph.HoldWALCompaction(func() (err error) {
 		src, err = backup.OpenSource(vfs.Default(), dataDir)
 		return err
 	})
