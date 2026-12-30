@@ -34,9 +34,15 @@ func (s *Server) logRequestEvent(r *http.Request, event audit.Event) {
 // auditStart records what a start found. A new list is worth an event: after it
 // no tenant has a masking policy.
 func (s *Server) auditStart() {
-	if s.registry.Created() {
-		s.logAuditEvent(&audit.Event{TenantID: tenant.DefaultTenantID, Action: audit.ActionCreate,
+	record := func(action audit.Action) {
+		s.logAuditEvent(&audit.Event{TenantID: tenant.DefaultTenantID, Action: action,
 			ResourceType: "tenant", ResourceID: "tenant-registry", Status: audit.StatusSuccess})
+	}
+	if s.registry.Created() {
+		record(audit.ActionCreate)
+	}
+	if s.graph.TenantDocumentEncrypted() {
+		record(audit.ActionUpdate)
 	}
 	state := s.registry.State()
 	for _, id := range s.graph.ListTenants() {

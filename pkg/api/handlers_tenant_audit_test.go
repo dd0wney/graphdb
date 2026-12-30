@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/dd0wney/graphdb/pkg/audit"
+	"github.com/dd0wney/graphdb/pkg/encryption"
 	"github.com/dd0wney/graphdb/pkg/storage"
 )
 
@@ -180,6 +181,39 @@ func TestAudit_AStartWithANewRegistry(t *testing.T) {
 	second := harnessOn(t, copyDataDir(t, dir))
 	if got := second.server.inMemoryAuditLogger.GetEvents(&created); len(got) != 0 {
 		t.Errorf("a normal start has %d events of a new registry", len(got))
+	}
+}
+
+// A file that was plain before the key can still be in an old backup, so an
+// operator must see when it changed.
+func TestAudit_AStartThatEncryptsTheFile(t *testing.T) {
+	encrypted := audit.Filter{ResourceID: "tenant-registry", Action: audit.ActionUpdate}
+	dir := t.TempDir()
+	if got := harnessOn(t, dir).server.inMemoryAuditLogger.GetEvents(&encrypted); len(got) != 0 {
+		t.Errorf("a start without a key has %d events of an encryption", len(got))
+	}
+	dir = copyDataDir(t, dir)
+
+	engine, err := encryption.NewEngine(bytes.Repeat([]byte("k"), 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for start, want := range []int{1, 0} {
+		graph, err := storage.NewGraphStorageWithConfig(storage.StorageConfig{DataDir: dir, EncryptionEngine: engine})
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, err := NewServerWithDataDir(graph, 0, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := server.inMemoryAuditLogger.GetEvents(&encrypted)
+		if len(events) != want {
+			t.Errorf("start %d with the key: %d events of an encryption, want %d", start+1, len(events), want)
+		}
+		if err := graph.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

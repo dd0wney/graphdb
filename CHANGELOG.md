@@ -29,7 +29,8 @@ and no record gets 403, and the start logs its ID.
   - For a program that uses graphdb as a library: `ReadTenantDocument` and `WriteTenantDocument` keep the
     file, and `tenant.Registry` replaces `tenant.TenantStore` and `masking.PolicyStore`.
 - **Audit events** for a save that failed or whose result is not known, a delete that is not complete, a
-  masking policy that a delete removed, and a start with a new empty tenant list.
+  masking policy that a delete removed, a start with a new empty tenant list, and a start that encrypts a
+  plain `tenants.json`.
 
 ### Changed
 

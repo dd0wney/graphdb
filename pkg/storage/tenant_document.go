@@ -87,6 +87,7 @@ func (gs *GraphStorage) ReadTenantDocument() (content []byte, found bool, err er
 		if err := gs.publishTenantDocument(data); err != nil {
 			return nil, false, fmt.Errorf("tenant document: encrypt %s: %w", path, err)
 		}
+		gs.tenantDocEncrypted.Store(true)
 	}
 	if !marked {
 		if err := gs.writeTenantMarker(); err != nil {
@@ -95,6 +96,11 @@ func (gs *GraphStorage) ReadTenantDocument() (content []byte, found bool, err er
 	}
 	return content, true, nil
 }
+
+// TenantDocumentEncrypted reports that ReadTenantDocument found a plain
+// tenants.json in an encrypted store and encrypted it. Older backups can still
+// hold the plain file, so a caller records it.
+func (gs *GraphStorage) TenantDocumentEncrypted() bool { return gs.tenantDocEncrypted.Load() }
 
 // WriteTenantDocument replaces the content of tenants.json. content must be
 // valid JSON. When it returns nil, the content survives a power cut.
