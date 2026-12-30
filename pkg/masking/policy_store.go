@@ -1,16 +1,9 @@
 package masking
 
 import (
-	"errors"
 	"sync"
 	"time"
 )
-
-// ErrPolicyNotFound is returned by PolicyStore.Get when no policy is
-// set for the requested tenant. Callers MAY treat this as "apply no
-// masking" — the API GET handler distinguishes the case with a 404 so
-// operators see when a policy is genuinely absent vs empty.
-var ErrPolicyNotFound = errors.New("masking policy not found for tenant")
 
 // PolicyStore is the in-memory tenant → Policy registry. Per design
 // doc §3 Decision 4a, this is in-memory only: policies are lost on

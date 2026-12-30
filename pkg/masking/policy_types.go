@@ -1,6 +1,14 @@
 package masking
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+// ErrPolicyNotFound is returned when a tenant has no masking policy. It is the
+// only error of a policy lookup that means "apply no masking". A caller must
+// fail its request on each other error.
+var ErrPolicyNotFound = errors.New("masking policy not found for tenant")
 
 // Policy is a per-tenant masking specification. Operators set a Policy
 // per tenant via the F3 compliance API; the Server applies it to every
