@@ -165,7 +165,8 @@ func (s *TenantStore) ListAll() []*Tenant {
 	return tenants
 }
 
-// Update updates an existing tenant
+// Update updates an existing tenant. An empty Status keeps the stored one, so
+// that a caller cannot undo a Suspend with a copy that it read before.
 func (s *TenantStore) Update(tenant *Tenant) error {
 	if tenant.ID == "" {
 		return ErrInvalidTenantID
@@ -174,9 +175,9 @@ func (s *TenantStore) Update(tenant *Tenant) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	existing, exists := s.tenants[tenantid.TenantID(tenant.ID)]
-	if !exists {
-		return fmt.Errorf("%w: %s", ErrTenantNotFound, tenant.ID)
+	existing, err := s.changeableLocked(tenant.ID)
+	if err != nil {
+		return err
 	}
 
 	// Validate name if changed
@@ -187,12 +188,15 @@ func (s *TenantStore) Update(tenant *Tenant) error {
 	}
 
 	// Update mutable fields
-	existing.Name = tenant.Name
-	existing.Description = tenant.Description
-	existing.Status = tenant.Status
-	existing.Quota = tenant.Quota
-	existing.Metadata = tenant.Metadata
-	existing.UpdatedAt = time.Now().UnixMilli()
+	updated := *existing
+	updated.Name = tenant.Name
+	updated.Description = tenant.Description
+	if tenant.Status != "" {
+		updated.Status = tenant.Status
+	}
+	updated.Quota = tenant.Quota
+	updated.Metadata = tenant.Metadata
+	s.storeLocked(updated)
 
 	return nil
 }
@@ -211,39 +215,31 @@ func (s *TenantStore) Delete(tenantID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tenant, exists := s.tenants[tenantid.TenantID(tenantID)]
+	// Not changeableLocked: a repeated delete must succeed, because the
+	// caller retries a delete to complete an erasure.
+	existing, exists := s.tenants[tenantid.TenantID(tenantID)]
 	if !exists {
 		return fmt.Errorf("%w: %s", ErrTenantNotFound, tenantID)
 	}
 
-	tenant.Status = TenantStatusDeleted
-	tenant.UpdatedAt = time.Now().UnixMilli()
+	deleted := *existing
+	deleted.Status = TenantStatusDeleted
+	s.storeLocked(deleted)
 
 	return nil
 }
 
 // Suspend suspends a tenant
 func (s *TenantStore) Suspend(tenantID string) error {
-	if tenantID == "" {
-		return ErrInvalidTenantID
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	tenant, exists := s.tenants[tenantid.TenantID(tenantID)]
-	if !exists {
-		return fmt.Errorf("%w: %s", ErrTenantNotFound, tenantID)
-	}
-
-	tenant.Status = TenantStatusSuspended
-	tenant.UpdatedAt = time.Now().UnixMilli()
-
-	return nil
+	return s.setStatus(tenantID, TenantStatusSuspended)
 }
 
 // Activate activates a suspended tenant
 func (s *TenantStore) Activate(tenantID string) error {
+	return s.setStatus(tenantID, TenantStatusActive)
+}
+
+func (s *TenantStore) setStatus(tenantID string, status TenantStatus) error {
 	if tenantID == "" {
 		return ErrInvalidTenantID
 	}
@@ -251,19 +247,36 @@ func (s *TenantStore) Activate(tenantID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	tenant, exists := s.tenants[tenantid.TenantID(tenantID)]
-	if !exists {
-		return fmt.Errorf("%w: %s", ErrTenantNotFound, tenantID)
+	existing, err := s.changeableLocked(tenantID)
+	if err != nil {
+		return err
 	}
 
-	if tenant.Status == TenantStatusDeleted {
-		return fmt.Errorf("cannot activate deleted tenant")
-	}
-
-	tenant.Status = TenantStatusActive
-	tenant.UpdatedAt = time.Now().UnixMilli()
+	changed := *existing
+	changed.Status = status
+	s.storeLocked(changed)
 
 	return nil
+}
+
+// changeableLocked returns the record of a tenant that can still change. A
+// delete is final. The caller holds s.mu and must not write to the record,
+// because Get and List give it out without a copy.
+func (s *TenantStore) changeableLocked(tenantID string) (*Tenant, error) {
+	existing, exists := s.tenants[tenantid.TenantID(tenantID)]
+	if !exists {
+		return nil, fmt.Errorf("%w: %s", ErrTenantNotFound, tenantID)
+	}
+	if existing.Status == TenantStatusDeleted {
+		return nil, fmt.Errorf("%w: %s", ErrTenantDeleted, tenantID)
+	}
+	return existing, nil
+}
+
+// storeLocked replaces a record with a new one. The caller holds s.mu.
+func (s *TenantStore) storeLocked(tenant Tenant) {
+	tenant.UpdatedAt = time.Now().UnixMilli()
+	s.tenants[tenantid.TenantID(tenant.ID)] = &tenant
 }
 
 // GetUsage returns the usage for a tenant
