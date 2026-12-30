@@ -29,6 +29,9 @@ type APIKeyStore struct {
 	userKeys   map[string][]string // userID -> []keyID
 	hmacSecret []byte              // Server-side secret for HMAC hashing
 	mu         sync.RWMutex
+	// saveMu orders complete saves. mu is a read lock during a save, so without
+	// it an older state could be published last. Taken before mu.
+	saveMu sync.Mutex
 }
 
 // NewAPIKeyStore creates a new API key store with a random HMAC secret

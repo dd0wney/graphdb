@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The server now opens all files of a backup at one moment, and a tenant delete waits for that step only.
     If a file cannot be opened, the request now answers 500. Before, it answered 200 with a truncated
     archive.
+- **A crash while the server saved its users or its API keys could leave a file that is not complete.** Both
+  files are now replaced in one step.
 - **Breaking: full-text search split a word at every character outside ASCII.** `bó`, `bé` and `bí` were
   all the term `b`, so a search for one of them found all three, and a word in Cyrillic or Chinese
   script was not in the index at all. A word is now a run of letters, digits and combining marks of any

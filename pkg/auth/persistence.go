@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/dd0wney/graphdb/pkg/vfs"
 )
 
 // Persistence file names
@@ -46,6 +48,8 @@ type apiKeyStoreData struct {
 
 // SaveUsers persists all users to disk
 func (s *UserStore) SaveUsers(dataDir string) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -74,7 +78,7 @@ func (s *UserStore) SaveUsers(dataDir string) error {
 
 	// Write to file with restrictive permissions (contains password hashes)
 	filePath := filepath.Join(dataDir, usersFileName)
-	if err := os.WriteFile(filePath, data, 0600); err != nil {
+	if err := vfs.WriteFileAtomic(vfs.Default(), filePath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write users file: %w", err)
 	}
 
@@ -124,6 +128,8 @@ func (s *UserStore) LoadUsers(dataDir string) error {
 
 // SaveAPIKeys persists all API keys to disk
 func (s *APIKeyStore) SaveAPIKeys(dataDir string) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -169,7 +175,7 @@ func (s *APIKeyStore) SaveAPIKeys(dataDir string) error {
 
 	// Write to file with restrictive permissions (contains secrets)
 	filePath := filepath.Join(dataDir, apiKeysFileName)
-	if err := os.WriteFile(filePath, data, 0600); err != nil {
+	if err := vfs.WriteFileAtomic(vfs.Default(), filePath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write API keys file: %w", err)
 	}
 

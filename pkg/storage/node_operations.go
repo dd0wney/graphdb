@@ -1111,22 +1111,30 @@ func (gs *GraphStorage) ForEachNode(fn func(*Node) bool) {
 // Intended for full-reload scenarios where the caller will repopulate the graph
 // immediately after.
 func (gs *GraphStorage) DeleteAllNodes() error {
-	if err := gs.HoldWALCompaction(gs.clearAllUnderLock); err != nil {
-		return err
-	}
+	// One hold for the clear and the snapshot: between the two, the old snapshot
+	// and the new WAL do not fit together, and a backup must not see them.
+	return gs.HoldWALCompaction(func() error {
+		if err := gs.clearAllUnderLock(); err != nil {
+			return err
+		}
 
-	// Write an empty snapshot so a process restart doesn't reload from the old
-	// snapshot.json + WAL.  Snapshot() acquires its own read lock so we release
-	// the write lock first.
-	// An Ephemeral store persists nothing, so there is no old snapshot to
-	// supersede, and its Snapshot would refuse.
-	if gs.dataDir != "" && !gs.ephemeral {
-		if err := gs.Snapshot(); err != nil {
+		// Write an empty snapshot so a process restart doesn't reload from the
+		// old snapshot.json + WAL. The snapshot acquires its own read lock, so
+		// clearAllUnderLock has released the write lock by now.
+		// An Ephemeral store persists nothing, so there is no old snapshot to
+		// supersede, and its snapshot would refuse.
+		if gs.dataDir == "" || gs.ephemeral {
+			return nil
+		}
+		cut, err := gs.snapshotBeforeCut()
+		if err == nil && cut {
+			err = gs.truncateActiveWAL()
+		}
+		if err != nil {
 			return fmt.Errorf("write empty snapshot after clear: %w", err)
 		}
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // clearAllUnderLock is the part of DeleteAllNodes that runs under gs.mu. The

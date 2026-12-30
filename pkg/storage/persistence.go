@@ -23,30 +23,41 @@ type PropertyIndexSnapshot struct {
 
 // Snapshot saves the current state to disk
 func (gs *GraphStorage) Snapshot() error {
-	poisoned := gs.activeWALPoisoned() != nil
-	if _, err := gs.snapshotWithBoundary(false); err != nil {
+	cut, err := gs.snapshotBeforeCut()
+	if err != nil || !cut {
 		return err
 	}
+	return gs.HoldWALCompaction(gs.truncateActiveWAL)
+}
+
+// snapshotBeforeCut writes a snapshot and reports whether the caller must then
+// empty the WAL, which is so when the WAL is poisoned. The caller does the cut,
+// because one of them holds compactMu already.
+func (gs *GraphStorage) snapshotBeforeCut() (cut bool, err error) {
+	poisoned := gs.activeWALPoisoned() != nil
+	if _, err := gs.snapshotWithBoundary(false); err != nil {
+		return false, err
+	}
 	if gs.activeWALPoisoned() == nil {
-		return nil
+		return false, nil
 	}
 	// A poisoned WAL refuses every append until the process restarts (see
 	// wal.ErrWALPoisoned), so it holds only entries that were applied to memory
 	// before the poison took hold. A snapshot captured after that has them all,
-	// and the truncate below drops nothing. One captured before it can lack a
+	// and the cut drops nothing. One captured before it can lack a
 	// confirmed write, so take a second one.
 	if !poisoned {
 		if _, err := gs.snapshotWithBoundary(false); err != nil {
-			return err
+			return false, err
 		}
 	}
-	// Without the truncate, a periodic Snapshot (unlike Close, which already
+	// Without the cut, a periodic Snapshot (unlike Close, which already
 	// truncates) leaves the WAL boundary this snapshot just recorded ahead
 	// of a WAL file a crash can leave short — the poisoned WAL's own sync
 	// failure is direct evidence that its unflushed-or-unconfirmed tail is
 	// not reliably on disk — and the next open then refuses with
 	// ErrWALBehindSnapshot (graphdb:v1.4-boundary-lsn-downgrade-guard).
-	return gs.HoldWALCompaction(gs.truncateActiveWAL)
+	return true, nil
 }
 
 // compressEdgeListsForSnapshot is the gs.mu.Lock section of

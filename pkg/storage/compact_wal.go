@@ -171,9 +171,15 @@ func (gs *GraphStorage) raiseWALLSNToSnapshotBoundary() {
 //
 // Writes continue while fn runs. fn must not call CompactWAL, Snapshot,
 // DeleteAllNodes, Close or HoldWALCompaction: compactMu is not reentrant.
+//
+// After Close it returns ErrStorageClosed and does not run fn. Another process
+// can own the directory then, and a cut would hit its WAL.
 func (gs *GraphStorage) HoldWALCompaction(fn func() error) error {
 	gs.compactMu.Lock()
 	defer gs.compactMu.Unlock()
+	if gs.closed.Load() {
+		return ErrStorageClosed
+	}
 	return fn()
 }
 

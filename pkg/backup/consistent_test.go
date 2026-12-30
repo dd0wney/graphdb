@@ -365,3 +365,114 @@ func TestHoldWALCompaction_Blocks(t *testing.T) {
 		})
 	}
 }
+
+// pauseAtSnapshotFS runs hook when the store opens the temporary file of a
+// snapshot.
+type pauseAtSnapshotFS struct {
+	vfs.FileSystem
+	hook func()
+}
+
+func (p *pauseAtSnapshotFS) Open(name string, flag int, perm os.FileMode) (vfs.File, error) {
+	if hook := p.hook; hook != nil && strings.HasSuffix(name, "snapshot.mmap.tmp") {
+		p.hook = nil
+		hook()
+	}
+	return p.FileSystem.Open(name, flag, perm)
+}
+
+// DeleteAllNodes empties the WAL first and writes the empty snapshot after it.
+// A backup between the two would hold the deleted data and the new writes.
+func TestBackup_DuringDeleteAllNodes(t *testing.T) {
+	dir := t.TempDir()
+	fs := &pauseAtSnapshotFS{FileSystem: vfs.OS()}
+	cfg := storage.DefaultStorageConfig(dir)
+	cfg.FS = fs
+	gs, err := storage.NewGraphStorageWithConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gs.Close() }()
+	old := createNode(t, gs)
+	if err := gs.Snapshot(); err != nil {
+		t.Fatal(err)
+	}
+
+	var added uint64
+	type opened struct {
+		src *backup.Source
+		err error
+	}
+	result := make(chan opened, 1)
+	fs.hook = func() {
+		added = createNode(t, gs)
+		go func() {
+			var o opened
+			o.err = gs.HoldWALCompaction(func() (err error) {
+				o.src, err = backup.OpenSource(vfs.OS(), dir)
+				return err
+			})
+			result <- o
+		}()
+		select {
+		case o := <-result:
+			result <- o
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	if err := gs.DeleteAllNodes(); err != nil {
+		t.Fatal(err)
+	}
+	o := <-result
+	if o.err != nil {
+		t.Fatal(o.err)
+	}
+	defer func() { _ = o.src.Close() }()
+	var buf bytes.Buffer
+	if err := o.src.WriteTo(&buf, "x"); err != nil {
+		t.Fatal(err)
+	}
+	r := restore(t, buf.Bytes(), true)
+	_, oldErr := r.GetNode(old)
+	_, addedErr := r.GetNode(added)
+	if oldErr == nil && addedErr == nil {
+		t.Error("the restored store has a deleted node beside a node from after the delete")
+	}
+	if addedErr != nil {
+		t.Errorf("a confirmed node is absent: %v", addedErr)
+	}
+}
+
+// After Close another process can own the directory, so nothing may cut the WAL
+// in it any more.
+func TestHoldWALCompaction_AfterCloseIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	gs := mustOpenStore(t, dir, true)
+	createNode(t, gs)
+	if err := gs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next := mustOpenStore(t, dir, true)
+	defer func() { _ = next.Close() }()
+	createNode(t, next)
+	walPath := filepath.Join(dir, "wal", "wal.log")
+	before, err := os.Stat(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ran := false
+	if err := gs.HoldWALCompaction(func() error { ran = true; return nil }); !errors.Is(err, storage.ErrStorageClosed) || ran {
+		t.Errorf("HoldWALCompaction after Close: error %v, fn ran: %v", err, ran)
+	}
+	if err := gs.DeleteAllNodes(); !errors.Is(err, storage.ErrStorageClosed) {
+		t.Errorf("DeleteAllNodes after Close returned %v, want ErrStorageClosed", err)
+	}
+	after, err := os.Stat(walPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || before.Size() != after.Size() {
+		t.Error("the closed store replaced the WAL of the store that is open now")
+	}
+}
