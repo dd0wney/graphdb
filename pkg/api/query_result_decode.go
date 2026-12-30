@@ -59,6 +59,8 @@ func (s *Server) decodeResultValue(ctx context.Context, v any) any {
 		return s.nodeToResponse(ctx, val)
 	case *storage.Edge:
 		return s.edgeToResponse(ctx, val)
+	case []*storage.Edge:
+		return s.maskLinkList(ctx, val)
 	case []any:
 		// COLLECT() results: decode each element with the same dispatch
 		// so a collected list of nodes/edges/values comes back fully

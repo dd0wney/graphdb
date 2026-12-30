@@ -8,7 +8,6 @@ import (
 // Masker handles data masking operations
 type Masker struct {
 	config   *MaskingConfig
-	tokens   map[string]string // For tokenization
 	patterns map[FieldType]*regexp.Regexp
 }
 
@@ -20,7 +19,6 @@ func NewMasker(config *MaskingConfig) *Masker {
 
 	m := &Masker{
 		config:   config,
-		tokens:   make(map[string]string),
 		patterns: make(map[FieldType]*regexp.Regexp),
 	}
 
@@ -49,7 +47,7 @@ func (m *Masker) MaskString(value string, fieldType FieldType) string {
 // machinery, which carries explicit (property-name → strategy) rules
 // rather than the per-FieldType config Masker was designed around.
 // fieldType is still passed because the StrategyTokenize path uses it
-// to namespace the token cache; for non-tokenize strategies it's
+// to namespace the token; for non-tokenize strategies it's
 // effectively a label.
 func (m *Masker) ApplyStrategy(value string, strategy MaskingStrategy, fieldType FieldType) string {
 	if value == "" {

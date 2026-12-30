@@ -48,7 +48,7 @@ func generateSchemaWithFilteringForLabels(gs *storage.GraphStorage, labels []str
 	}
 
 	// Create edge type
-	edgeType := createEdgeType()
+	edgeType := createEdgeType(deps)
 
 	// Create query fields
 	queryFields := graphql.Fields{

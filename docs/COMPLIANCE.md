@@ -149,6 +149,55 @@ F3 PR-3a and PR-3b extended masking to both:
 - **GraphQL read paths** — the same `Policy.Apply` runs at the
   GraphQL response-shaping resolvers
   (`pkg/graphql/masking_hook.go`).
+  That includes the `properties` of a relationship, also in the answer of
+  `createEdge` and `updateEdge`.
+- **Text of the search index** — the `snippet` of `/search` and
+  `/hybrid-search`, and the `page_content` of `/v1/retrieve`, are text of the
+  indexed properties and not of a node. The index keeps the property name of
+  each part, and the policy applies to each part before the text is cut to
+  length. A search still finds a node by the stored text (section 4.3).
+- **`POST /query` projections** — a query can take a value out of its node.
+  `query.ColumnExposures` reads the query text and names the properties
+  behind each result column, and `pkg/api/query_result_masking.go` applies
+  the policy to the finished rows:
+  - A property, also under an alias, through `WITH` or `UNWIND`, inside
+    `COLLECT`, or as `MIN` or `MAX`, gets the strategy of that property. The
+    map of `properties(n)` gets it for each key.
+  - A value calculated from a masked property, for example
+    `substring(p.ssn, 0, 4)`, `p.salary + 1`, `SUM(p.salary)` or
+    `AVG(p.salary)`, becomes `[REDACTED]`, whatever the strategy is. A partial
+    mask on a part or on a multiple of a value would show it. An empty text or
+    a `null` stays as it is.
+  - `n.similarity_score` of a vector search is calculated from the vector, so
+    it becomes `[REDACTED]` when the policy masks that vector property.
+  - `COUNT`, `id`, `type`, `labels`, `keys`, `IS NULL` and the `size` of a
+    `COLLECT` show no value and do not change.
+  - A column that the check does not know becomes `[REDACTED]`. That includes
+    the output of `algo.eMeans` and of a procedure that another package
+    registers, and a column that can hold a whole node in one row and another
+    value in the next.
+
+  **This does not stop a user who wants to find a value.** Section 4.3 still
+  holds: a query calculates with the stored values. So a user who can send
+  queries can still
+  - test guesses, also a million in one query
+    (`UNWIND range(1, 1000000) AS g ... WHERE p.salary = g RETURN g`),
+  - count rows that depend on a value
+    (`UNWIND range(1, p.salary) AS i RETURN COUNT(i)`),
+  - copy a value to a property that the policy does not name, with `SET`,
+    `CREATE` or `MERGE`, and read it there, also in the same query.
+
+  `POST /graphql` and `/vector-search` also filter on stored values: a GraphQL
+  `where` with `contains` finds a text one character at a time.
+
+  To keep a value from a user, do not give that user `POST /query`,
+  `POST /graphql`, `/vector-search` or the text search, or do not store it.
+
+- **Not covered: the scores of a search.** The `score` and `distance` of
+  `/vector-search` are calculated from the stored vector, also when the policy
+  masks that property. A user who can choose the search vector can calculate
+  the stored one from enough scores. A user who can search the text index can
+  test whether a word is in a masked property.
 
 Both surfaces use the same `pkg/masking.Policy` and `pkg/masking.Masker`,
 so adding a new strategy to one path automatically picks it up in the

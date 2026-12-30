@@ -1,8 +1,10 @@
 package masking
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -507,5 +509,23 @@ func TestMaskHash_Consistency(t *testing.T) {
 	hash3 := masker.maskHash("different@example.com")
 	if hash1 == hash3 {
 		t.Error("Different values produced same hash")
+	}
+}
+
+// One Masker serves all requests, so tokens are made at the same time.
+func TestMasker_TokenizeFromManyGoroutines(t *testing.T) {
+	masker := NewMasker(nil)
+	want := masker.ApplyStrategy("value 1", StrategyTokenize, FieldTypeGeneric)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for i := range 2000 {
+				masker.ApplyStrategy(fmt.Sprintf("value %d", i), StrategyTokenize, FieldTypeGeneric)
+			}
+		})
+	}
+	wg.Wait()
+	if got := masker.ApplyStrategy("value 1", StrategyTokenize, FieldTypeGeneric); got != want {
+		t.Errorf("one value has two tokens: %q and %q", want, got)
 	}
 }

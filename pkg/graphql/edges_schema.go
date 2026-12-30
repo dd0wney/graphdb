@@ -31,7 +31,7 @@ func GenerateSchemaWithEdgesForTenant(gs *storage.GraphStorage, tenantID string,
 // the label source.
 func generateSchemaWithEdgesForLabels(gs *storage.GraphStorage, labels []string, deps *MaskingDeps) (graphql.Schema, error) {
 	// Create edge type (shared across schema)
-	edgeType := createEdgeType()
+	edgeType := createEdgeType(deps)
 
 	// Create GraphQL types for each node label with edge traversal
 	nodeTypes := make(map[string]*graphql.Object)

@@ -117,6 +117,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	mask := s.textMask(ctx)
 	results := make([]SearchResultItem, 0, len(filtered))
 	for _, hit := range filtered {
 		item := SearchResultItem{
@@ -124,7 +125,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			Score:  hit.Score,
 		}
 		if req.IncludeContent {
-			if content, ok := idx.NodeContent(hit.NodeID); ok {
+			if content, ok := idx.MaskedNodeContent(hit.NodeID, mask); ok {
 				item.Snippet = truncateRunes(content, searchSnippetRunes)
 			}
 		}

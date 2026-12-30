@@ -46,6 +46,49 @@ func (p *Policy) Apply(props map[string]any, masker *Masker) map[string]any {
 	return out
 }
 
+// ApplyValue masks one value of the property called name, as Apply does
+// inside a map. A nil policy or masker returns the value unchanged.
+func (p *Policy) ApplyValue(name string, value any, masker *Masker) any {
+	if p == nil || masker == nil {
+		return value
+	}
+	return p.applyValue(name, value, masker)
+}
+
+// ApplyText masks the text of the property called name. A nil policy or masker
+// returns the text unchanged.
+func (p *Policy) ApplyText(name, text string, masker *Masker) string {
+	return anyToString(p.ApplyValue(name, text, masker))
+}
+
+// Masks reports whether the policy masks a text value of the property called
+// name.
+func (p *Policy) Masks(name string, masker *Masker) bool {
+	if p == nil || masker == nil {
+		return false
+	}
+	if strategy, ok := p.Properties[name]; ok {
+		return strategy != StrategyNone
+	}
+	return p.AutoDetect && masker.detectFieldType(name) != FieldTypeGeneric
+}
+
+// MasksAny reports whether the policy can mask any property at all.
+func (p *Policy) MasksAny() bool {
+	if p == nil {
+		return false
+	}
+	if p.AutoDetect {
+		return true
+	}
+	for _, strategy := range p.Properties {
+		if strategy != StrategyNone {
+			return true
+		}
+	}
+	return false
+}
+
 // applyValue resolves the strategy for one (name, value) pair and
 // applies it.
 func (p *Policy) applyValue(name string, value any, masker *Masker) any {

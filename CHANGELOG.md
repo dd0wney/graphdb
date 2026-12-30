@@ -10,6 +10,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.1] - 2026-12-30
+
+**Upgrade if a tenant has a masking policy.** Up to v1.16.0, a policy covered whole nodes and relationships
+in REST, and whole nodes in GraphQL. A query that returned a single property, the text of a search, and the
+properties of a GraphQL edge gave the stored value. This release corrects that, and a crash of the strategy
+`tokenize`. It contains nothing else, and nothing changes for a tenant with no policy. A masked value in
+these places is now text, so a client that read a number there gets a string. A policy is not access
+control: see `docs/COMPLIANCE.md` 4.3 and 4.4.
+
+### Security
+
+- **A masking policy did not cover a property value that `POST /query` returned outside its node.** The
+  policy masked `RETURN p`, but `RETURN p.ssn`, an alias, `COLLECT(p.ssn)`, `properties(p)` and a calculated
+  value such as `toUpper(p.ssn)` gave the stored value. A column that is a property now has the masked
+  value that the node has. A value calculated from a masked property, `SUM` and `AVG` included, is now
+  `[REDACTED]`, unless it is empty or `null`. So is `n.similarity_score` when the policy masks the vector.
+  The rows that a query finds, their order and their groups do not change, and a tenant without a policy
+  sees no difference. With `auto_detect`, a calculation on a property with a detected name is redacted too,
+  also when the property holds a number. A policy does not stop a user who can send queries or filters and wants to find a value:
+  `docs/COMPLIANCE.md` 4.4 lists the ways that remain.
+- **A masking policy did not cover the text of a search or the properties of a relationship in GraphQL.**
+  The `snippet` of `POST /search` and `POST /hybrid-search`, and the `page_content` of `POST /v1/retrieve`,
+  gave the stored text of each indexed property. GraphQL gave the stored `properties` of an edge, also in
+  the answer of `createEdge` and `updateEdge`. All of them now follow the policy. A search still finds a node
+  by its stored text.
+- **A masking policy did not cover the links of a variable-length pattern.** `MATCH (a)-[r:NEXT*1..3]->(b)
+  RETURN r` gave the stored value of each property in base64. The value is now masked. The form of the list
+  does not change in this release: each value is still `{"Type": <n>, "Data": "<base64>"}`, and a masked
+  value has type 0, which is text. The next minor release gives these links the form of a single link.
+- **The masking strategy `tokenize` could stop the server.** All requests wrote to one map without a lock, so
+  requests at the same time could end the process with `concurrent map writes`. The map also kept each masked
+  value in memory. It is gone, and the tokens are the same as before.
+
 ## [1.16.0] - 2026-12-24
 
 **Upgrade if you write through REST, or if one node or edge can grow to tens of megabytes.** Up to
