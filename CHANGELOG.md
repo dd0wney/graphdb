@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Storage can keep one tenant document safe.** `ReadTenantDocument` and `WriteTenantDocument` keep
+  `tenants.json` in the data directory, with a hash, encryption with the key of the store, and a safe
+  write. An empty file, `tenants.marker`, shows that the document existed, so a lost document stops the
+  read. `SetEncryption` writes the document again under the new key, and a backup includes both files.
+  The server does not use the document yet, so no behaviour changes for a client.
+
 ### Fixed
 
 - **Two snapshots at the same time could lose confirmed writes.** A snapshot captures the state first and

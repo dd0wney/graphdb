@@ -227,6 +227,11 @@ type GraphStorage struct {
 	// and never mutated after. Read under rulesMu alongside uniquenessRules
 	// for a consistent view, even though this slice itself never changes.
 	requiredUniquenessRules []RequiredUniquenessRule
+	// tenantDocMu guards tenants.json and tenants.marker. Lock order: rulesMu,
+	// then tenantDocMu, then mu. It is never held while compactMu or
+	// snapshotMu is taken.
+	tenantDocMu sync.Mutex
+
 	// rulesMu guards uniquenessRules and requiredUniquenessRules. NOT gs.mu:
 	// CreateNodeWithUniquenessRulesForTenant reads this registry and then
 	// calls a gs.mu-taking primitive (CreateNodeWithUniquePropertyForTenant
