@@ -147,9 +147,11 @@ type GraphStorage struct {
 	compressedWAL  *wal.CompressedWAL
 	useBatching    bool
 	useCompression bool
-	// compactMu serializes CompactWAL callers (one snapshot+truncate
-	// checkpoint at a time). Independent of gs.mu — the checkpoint takes
-	// gs.mu.RLock internally via snapshotWithBoundary.
+	// compactMu covers every cut of the WAL: CompactWAL (one snapshot+truncate
+	// checkpoint at a time), Close, DeleteAllNodes, and Snapshot on a poisoned
+	// WAL. HoldWALCompaction is how a backup keeps them out. Independent of
+	// gs.mu — the checkpoint takes gs.mu.RLock internally via
+	// snapshotWithBoundary.
 	compactMu sync.Mutex
 	// txWALBarrier closes the Transaction.Commit window where buffered
 	// changes are applied in-memory under gs.mu.Lock but the WAL batch is

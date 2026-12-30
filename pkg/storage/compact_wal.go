@@ -164,6 +164,25 @@ func (gs *GraphStorage) raiseWALLSNToSnapshotBoundary() {
 	}
 }
 
+// HoldWALCompaction runs fn while nothing can remove entries from the WAL, and
+// returns the error of fn. A backup needs it: a cut between the moment it opens
+// the snapshot and the moment it opens the WAL drops confirmed entries that the
+// snapshot it holds does not cover, so they reach neither file.
+//
+// Writes continue while fn runs. fn must not call CompactWAL, Snapshot,
+// DeleteAllNodes, Close or HoldWALCompaction: compactMu is not reentrant.
+//
+// After Close it returns ErrStorageClosed and does not run fn. Another process
+// can own the directory then, and a cut would hit its WAL.
+func (gs *GraphStorage) HoldWALCompaction(fn func() error) error {
+	gs.compactMu.Lock()
+	defer gs.compactMu.Unlock()
+	if gs.closed.Load() {
+		return ErrStorageClosed
+	}
+	return fn()
+}
+
 // CompactWAL checkpoints the WAL: it writes a snapshot of the current
 // state, capturing the boundary LSN under the snapshot's lock, then drops
 // every WAL entry the snapshot already covers (LSN ≤ boundary) while
