@@ -3,7 +3,10 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	dto "github.com/prometheus/client_model/go"
 )
@@ -98,5 +101,53 @@ func TestHandleBackup_MethodNotAllowed(t *testing.T) {
 	rr := backupReq(t, server, "admin", "admin-backup-user2", http.MethodGet)
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405", rr.Code)
+	}
+}
+
+// TestHandleBackup_WaitsForTheWALCompactionHold verifies that the handler opens
+// the backup files under the hold that keeps CompactWAL out.
+func TestHandleBackup_WaitsForTheWALCompactionHold(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	err := server.graph.HoldWALCompaction(func() error {
+		go func() {
+			rr := httptest.NewRecorder()
+			server.handleBackup(rr, httptest.NewRequest(http.MethodPost, "/admin/backup", nil))
+			done <- rr
+		}()
+		select {
+		case <-done:
+			t.Error("the backup finished while WAL compaction was held")
+			done <- nil
+		case <-time.After(500 * time.Millisecond):
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr := <-done; rr != nil && rr.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+// TestHandleBackup_OpenFailureGives500 verifies that a file the backup cannot
+// open fails the request before any archive byte goes out.
+func TestHandleBackup_OpenFailureGives500(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+	auth := filepath.Join(server.dataDir, "auth")
+	if err := os.MkdirAll(auth, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(auth, "absent"), filepath.Join(auth, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	server.handleBackup(rr, httptest.NewRequest(http.MethodPost, "/admin/backup", nil))
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rr.Code)
 	}
 }

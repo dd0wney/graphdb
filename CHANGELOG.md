@@ -25,6 +25,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Snapshot()` or `CompactWAL()` on a closed store could empty the store.** With the default mmap format
   the call replaced the snapshot with one that held almost nothing. Both now return `ErrStorageClosed`.
   Only a program that uses graphdb as a library could reach this.
+- **A backup could copy the snapshot and the WAL from two different moments.** `POST /admin/backup` copied
+  the snapshot first and the WAL later.
+  - A tenant delete during the copy shortened the WAL between the two. The archive then lacked confirmed
+    changes, also changes of other tenants, and it could hold a relationship without one of its nodes. The
+    restore gave no error. **If you made a backup while a tenant was deleted, make a new backup.**
+  - A new snapshot during the copy, from a tenant delete or from a second backup, could give an archive
+    that passed verification and whose restored store refused to open. A restore test shows if an archive
+    has this fault.
+  - The server now opens all files of a backup at one moment, and a tenant delete waits for that step only.
+    If a file cannot be opened, the request now answers 500. Before, it answered 200 with a truncated
+    archive.
+- **A crash while the server saved its users or its API keys could leave a file that is not complete.** Both
+  files are now replaced in one step.
 - **Breaking: full-text search split a word at every character outside ASCII.** `bó`, `bé` and `bí` were
   all the term `b`, so a search for one of them found all three, and a word in Cyrillic or Chinese
   script was not in the index at all. A word is now a run of letters, digits and combining marks of any

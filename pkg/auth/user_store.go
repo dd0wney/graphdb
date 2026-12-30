@@ -73,6 +73,9 @@ type UserStore struct {
 	usernameMap map[string]string // username -> userID
 	oidcSubMap  map[string]string // "issuer|subject" -> userID (for OIDC user lookup)
 	mu          sync.RWMutex
+	// saveMu orders complete saves. mu is a read lock during a save, so without
+	// it an older state could be published last. Taken before mu.
+	saveMu sync.Mutex
 }
 
 // NewUserStore creates a new user store
