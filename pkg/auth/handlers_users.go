@@ -2,7 +2,7 @@ package auth
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -48,23 +48,32 @@ func (h *UserManagementHandler) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Route requests based on path
+	// The route is the method and the complete path with {id} for the user. A
+	// match by prefix sent PUT /api/users/{id}/password to the role handler,
+	// which answered 200 and changed nothing.
 	path := r.URL.Path
+	if tail, ok := strings.CutPrefix(path, "/api/users/"); ok {
+		_, action, hasAction := strings.Cut(tail, "/")
+		path = "/api/users/{id}"
+		if hasAction {
+			path += "/" + action
+		}
+	}
 
-	switch {
-	case path == "/api/users" && r.Method == http.MethodGet:
+	switch r.Method + " " + path {
+	case "GET /api/users":
 		h.handleListUsers(w, r)
-	case path == "/api/users" && r.Method == http.MethodPost:
+	case "POST /api/users":
 		h.handleCreateUser(w, r)
-	case strings.HasPrefix(path, "/api/users/") && r.Method == http.MethodGet:
+	case "GET /api/users/{id}":
 		h.handleGetUser(w, r)
-	case strings.HasPrefix(path, "/api/users/") && r.Method == http.MethodPut:
+	case "PUT /api/users/{id}":
 		h.handleUpdateUser(w, r)
-	case strings.HasPrefix(path, "/api/users/") && r.Method == http.MethodDelete:
+	case "DELETE /api/users/{id}":
 		h.handleDeleteUser(w, r)
-	case strings.HasSuffix(path, "/password") && r.Method == http.MethodPut:
+	case "PUT /api/users/{id}/password":
 		h.handleChangePassword(w, r)
-	case strings.HasSuffix(path, "/revoke-tokens") && r.Method == http.MethodPost:
+	case "POST /api/users/{id}/revoke-tokens":
 		h.handleRevokeTokens(w, r)
 	default:
 		h.respondError(w, http.StatusNotFound, "Not found")
@@ -82,7 +91,11 @@ func (h *UserManagementHandler) handleRevokeTokens(w http.ResponseWriter, r *htt
 		return
 	}
 	if err := h.userStore.RevokeUserTokens(userID); err != nil {
-		h.respondError(w, http.StatusNotFound, "User not found")
+		status, message := userChangeError("revoke tokens", err)
+		if errors.Is(err, ErrUserNotFound) {
+			status, message = http.StatusNotFound, "User not found"
+		}
+		h.respondError(w, status, message)
 		return
 	}
 	log.Printf("admin revoked all tokens for user %s", userID)
@@ -140,7 +153,8 @@ func (h *UserManagementHandler) handleCreateUser(w http.ResponseWriter, r *http.
 	// Create user
 	user, err := h.userStore.CreateUser(req.Username, req.Password, req.Role)
 	if err != nil {
-		h.respondError(w, http.StatusBadRequest, fmt.Sprintf("Failed to create user: %v", err))
+		status, message := userChangeError("create user", err)
+		h.respondError(w, status, message)
 		return
 	}
 
@@ -199,7 +213,8 @@ func (h *UserManagementHandler) handleUpdateUser(w http.ResponseWriter, r *http.
 	// Update role if provided
 	if req.Role != "" {
 		if err := h.userStore.UpdateUserRole(userID, req.Role); err != nil {
-			h.respondError(w, http.StatusBadRequest, fmt.Sprintf("Failed to update user: %v", err))
+			status, message := userChangeError("update user", err)
+			h.respondError(w, status, message)
 			return
 		}
 	}
@@ -232,7 +247,8 @@ func (h *UserManagementHandler) handleDeleteUser(w http.ResponseWriter, r *http.
 	}
 
 	if err := h.userStore.DeleteUser(userID); err != nil {
-		h.respondError(w, http.StatusBadRequest, fmt.Sprintf("Failed to delete user: %v", err))
+		status, message := userChangeError("delete user", err)
+		h.respondError(w, status, message)
 		return
 	}
 
@@ -259,7 +275,8 @@ func (h *UserManagementHandler) handleChangePassword(w http.ResponseWriter, r *h
 	}
 
 	if err := h.userStore.ChangePassword(userID, req.NewPassword); err != nil {
-		h.respondError(w, http.StatusBadRequest, fmt.Sprintf("Failed to change password: %v", err))
+		status, message := userChangeError("change password", err)
+		h.respondError(w, status, message)
 		return
 	}
 
@@ -269,23 +286,7 @@ func (h *UserManagementHandler) handleChangePassword(w http.ResponseWriter, r *h
 // Helper methods
 
 func (h *UserManagementHandler) extractAndValidateToken(r *http.Request) (*Claims, error) {
-	authHeader := r.Header.Get("Authorization")
-	if authHeader == "" {
-		return nil, fmt.Errorf("missing authorization header")
-	}
-
-	parts := strings.SplitN(authHeader, " ", 2)
-	if len(parts) != 2 || parts[0] != "Bearer" {
-		return nil, fmt.Errorf("invalid authorization header format")
-	}
-
-	token := parts[1]
-	claims, err := h.tokenValidator.ValidateToken(r.Context(), token)
-	if err != nil {
-		return nil, fmt.Errorf("invalid token: %w", err)
-	}
-
-	return claims, nil
+	return authenticate(r, h.tokenValidator, h.userStore)
 }
 
 func (h *UserManagementHandler) respondJSON(w http.ResponseWriter, status int, data any) {

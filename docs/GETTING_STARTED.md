@@ -71,7 +71,7 @@ but `JWT_SECRET` must match the server's):
 
 ```bash
 JWT_SECRET="dev-only-secret-change-me" \
-  graphdb-admin mint-token --username admin --role admin --ttl 24h
+  graphdb-admin mint-token --data ./data/server --username admin --role admin --ttl 24h
 ```
 
 ---

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/dd0wney/graphdb/pkg/auth"
@@ -14,7 +15,7 @@ import (
 // mintToken signs a JWT offline using secret — the same secret the server is
 // configured with (JWT_SECRET). Pure helper so it's unit-testable without the
 // flag-parsing / os.Exit shell around it (#226).
-func mintToken(secret, userID, username, role, tenant string, ttl time.Duration) (string, error) {
+func mintToken(secret, userID, username, role, tenant string, generation int, ttl time.Duration) (string, error) {
 	if secret == "" {
 		return "", fmt.Errorf("JWT_SECRET is required (use the same secret the server is configured with)")
 	}
@@ -22,7 +23,18 @@ func mintToken(secret, userID, username, role, tenant string, ttl time.Duration)
 	if err != nil {
 		return "", err
 	}
-	return mgr.GenerateTokenWithTenant(userID, username, role, tenant)
+	return mgr.GenerateTokenWithGeneration(userID, username, role, tenant, generation)
+}
+
+// storedUser reads a user from the data directory of a server, which can be
+// running. The server accepts a token only with the ID of a user and with the
+// present token generation of that user.
+func storedUser(dataDir, username string) (*auth.User, error) {
+	store := auth.NewUserStore()
+	if err := store.LoadUsers(filepath.Join(dataDir, "auth")); err != nil {
+		return nil, err
+	}
+	return store.GetUserByUsername(username)
 }
 
 // login posts credentials to a running server's POST /auth/login and returns
@@ -77,6 +89,7 @@ func handleMintTokenCommand(args []string) {
 	fs := flag.NewFlagSet("mint-token", flag.ExitOnError)
 	username := fs.String("username", "", "Username to embed in the token (required)")
 	userID := fs.String("user-id", "", "User ID to embed (defaults to --username)")
+	dataDir := fs.String("data", "", "Data directory of the server: read the user ID and the token generation from it")
 	// Default to the least-privileged role (security audit M-6). Minting
 	// admin tokens must be a conscious choice — runbooks that copy the
 	// example without --role should not silently produce admin credentials.
@@ -89,12 +102,24 @@ func handleMintTokenCommand(args []string) {
 		fmt.Fprintln(os.Stderr, "Error: --username is required")
 		os.Exit(1)
 	}
-	id := *userID
-	if id == "" {
+	if *userID != "" && *dataDir != "" {
+		fmt.Fprintln(os.Stderr, "Error: use --user-id or --data, not both")
+		os.Exit(1)
+	}
+	id, generation := *userID, 0
+	switch {
+	case *dataDir != "":
+		user, err := storedUser(*dataDir, *username)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: could not read the user from %s: %v\n", *dataDir, err)
+			os.Exit(1)
+		}
+		id, generation = user.ID, user.TokenGeneration
+	case id == "":
 		id = *username
 	}
 
-	token, err := mintToken(os.Getenv("JWT_SECRET"), id, *username, *role, *tenant, *ttl)
+	token, err := mintToken(os.Getenv("JWT_SECRET"), id, *username, *role, *tenant, generation, *ttl)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: could not mint token: %v\n", err)
 		os.Exit(1)
@@ -131,6 +156,10 @@ login flags:
 
 mint-token flags (requires JWT_SECRET in the environment):
   --username NAME    Username to embed (required)
+  --data DIR         Data directory of the server. The command reads the user ID
+                     and the token generation from it. Without it, the server
+                     refuses the token unless --user-id is the ID of a user who
+                     never had a password change, role change or revocation.
   --user-id ID       User ID to embed (default: --username)
   --role ROLE        admin | editor | viewer (default: viewer)
   --tenant ID        Tenant ID (default: the default tenant)
@@ -141,7 +170,7 @@ Examples:
   export GRAPHDB_PASSWORD=...; TOKEN=$(graphdb-admin login --username admin)
 
   # Mint an admin token offline (CI / ops) — admin must be explicit
-  export JWT_SECRET=...; graphdb-admin mint-token --username admin --role admin --ttl 24h
+  export JWT_SECRET=...; graphdb-admin mint-token --data ./data/server --username admin --role admin --ttl 24h
 `
 	fmt.Print(usage)
 }

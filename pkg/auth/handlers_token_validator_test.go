@@ -50,7 +50,7 @@ func TestUserManagementHandler_UsesConfiguredValidator(t *testing.T) {
 	// Wire a validator that accepts the OIDC token (as the composite would).
 	handler.SetTokenValidator(&stubValidator{
 		accept: oidcToken,
-		claims: &Claims{Username: "oidc-admin", Role: RoleAdmin},
+		claims: &Claims{Username: "oidc-admin", Role: RoleAdmin, External: true},
 	})
 
 	claims, err := handler.extractAndValidateToken(req)
@@ -79,7 +79,7 @@ func TestAuthHandler_UsesConfiguredValidator(t *testing.T) {
 
 	handler.SetTokenValidator(&stubValidator{
 		accept: oidcToken,
-		claims: &Claims{Username: "oidc-admin", Role: RoleAdmin},
+		claims: &Claims{Username: "oidc-admin", Role: RoleAdmin, External: true},
 	})
 
 	if _, err := handler.extractAndValidateToken(req); err != nil {
@@ -125,7 +125,7 @@ func TestUserManagementHandler_RevokeTokensEndpoint(t *testing.T) {
 	handler := NewUserManagementHandler(store, jwtManager)
 	handler.SetTokenValidator(&stubValidator{
 		accept: "admin-token",
-		claims: &Claims{Username: "root", Role: RoleAdmin},
+		claims: &Claims{Username: "root", Role: RoleAdmin, External: true},
 	})
 
 	user, err := store.CreateUser("revoke-target", "Str0ng!Passw0rd-42", RoleViewer)

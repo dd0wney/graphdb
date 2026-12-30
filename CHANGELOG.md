@@ -47,6 +47,27 @@ and no record gets 403, and the start logs its ID.
 - An older server ignores `tenants.json`. After a downgrade and a new upgrade, the file has the state from
   before the downgrade, so a tenant that was deleted in between is active again, without its data.
 
+### Security
+
+- **User management did not remove access.** These faults are in the releases from v0.2.0 to v1.16.1.
+  - `PUT /api/users/{id}/password` answered 200 and changed nothing. The old password stayed valid.
+  - The server saved its users only when an API key was created or revoked. After a restart, a new user was
+    gone, and a deleted user could log in again. A role change and a token revocation were lost too.
+  - `/api/users`, `/auth/register` and `/auth/me` accepted the access token of an administrator who was
+    deleted, demoted or revoked, until the token expired (15 minutes). In that time the token could create a
+    new administrator.
+  - A refresh token stayed valid for up to 7 days after a password change or a revocation, and it gave new
+    access tokens.
+  - `DELETE /api/users/{id}/password` deleted the user. An unknown path below a user now answers 404.
+
+  **After the upgrade:** examine the list of users (`GET /api/users`), and delete each user that must not be
+  there. Then repeat each password change, role change and token revocation of the past.
+- **A user change is now saved before it takes effect.** If the save fails, the answer is 500 and nothing
+  changed. The file `users.json` now also keeps the token generation and the OIDC link of a user. Before, an
+  OIDC user could get a second account after a restart.
+- **`graphdb-admin mint-token` has a new flag, `--data`.** It reads the ID and the token generation of the
+  user from the data directory. A token without the ID of a real user no longer works on `/api/users`.
+
 ### Fixed
 
 - **Two snapshots at the same time could lose confirmed writes.** A snapshot captures the state first and
