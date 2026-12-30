@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -165,19 +166,100 @@ func WriteArchive(w io.Writer, dataDir, version string) error {
 // operations, so a crash sweep over graphdb ran, reported, and never observed
 // this function. A path outside the seam produces no signal — "the sweep
 // found nothing" and "the sweep never saw it" render identically.
-func WriteArchiveWithFS(fsys vfs.FileSystem, w io.Writer, dataDir, version string) error {
+func WriteArchiveWithFS(fsys vfs.FileSystem, w io.Writer, dataDir, version string) (err error) {
+	src, err := OpenSource(fsys, dataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, src.Close()) }()
+	return src.WriteTo(w, version)
+}
+
+// Source holds the files of one backup, open, each with the size it had when it
+// was opened. A later rename over one of them does not change what Source
+// reads, so a caller that stops WAL compaction only while OpenSource runs gets
+// the files of one moment and can stream them after it releases that hold.
+type Source struct {
+	files []sourceFile
+	mode  string
+}
+
+type sourceFile struct {
+	rel     string
+	f       vfs.File
+	size    int64
+	modTime time.Time
+}
+
+// OpenSource lists the backup files of dataDir and opens all of them. The
+// caller must Close the Source.
+func OpenSource(fsys vfs.FileSystem, dataDir string) (*Source, error) {
 	files, mode, err := entriesWithFS(fsys, dataDir)
 	if err != nil {
-		return fmt.Errorf("enumerate backup files: %w", err)
+		return nil, fmt.Errorf("enumerate backup files: %w", err)
 	}
+	src := &Source{mode: mode, files: make([]sourceFile, 0, len(files))}
+	for _, rel := range files {
+		sf, err := openSourceFile(fsys, dataDir, rel)
+		if err != nil {
+			return nil, errors.Join(err, src.Close())
+		}
+		src.files = append(src.files, sf)
+	}
+	return src, nil
+}
+
+func openSourceFile(fsys vfs.FileSystem, dataDir, rel string) (sf sourceFile, err error) {
+	full := filepath.Join(dataDir, filepath.FromSlash(rel))
+	f, err := fsys.Open(full, os.O_RDONLY, 0)
+	if err != nil {
+		return sourceFile{}, fmt.Errorf("open %s: %w", rel, err)
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, f.Close())
+		}
+	}()
+	// The size comes from the handle. A size read by path belongs to a
+	// different file when a rename lands between the open and that read.
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return sourceFile{}, fmt.Errorf("size of %s: %w", rel, err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return sourceFile{}, fmt.Errorf("rewind %s: %w", rel, err)
+	}
+	// By path, because vfs.File has no Stat. Only the tar header's timestamp
+	// comes from it, so a rename in between does no harm.
+	info, err := fsys.Stat(full)
+	if err != nil {
+		return sourceFile{}, fmt.Errorf("stat %s: %w", rel, err)
+	}
+	return sourceFile{rel: rel, f: f, size: size, modTime: info.ModTime()}, nil
+}
+
+// Close closes every file of the Source.
+func (s *Source) Close() error {
+	var errs []error
+	for _, sf := range s.files {
+		if err := sf.f.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close %s: %w", sf.rel, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// WriteTo streams the archive to w. It consumes the open files, so call it one
+// time.
+func (s *Source) WriteTo(w io.Writer, version string) error {
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 
 	// Stream each file first, hashing the exact bytes archived, then emit the
 	// manifest trailer describing them.
-	manifestFiles := make([]File, 0, len(files))
-	for _, rel := range files {
-		bf, err := writeTarFromFileWithFS(fsys, tw, dataDir, rel)
+	manifestFiles := make([]File, 0, len(s.files))
+	for _, sf := range s.files {
+		bf, err := writeTarFromFile(tw, sf)
 		if err != nil {
 			return err
 		}
@@ -188,7 +270,7 @@ func WriteArchiveWithFS(fsys vfs.FileSystem, w io.Writer, dataDir, version strin
 		ManifestVersion: ManifestVersion,
 		GraphdbVersion:  version,
 		CreatedAtUTC:    time.Now().UTC().Format(time.RFC3339),
-		SnapshotMode:    mode,
+		SnapshotMode:    s.mode,
 		Files:           manifestFiles,
 	}
 	manBytes, err := json.MarshalIndent(man, "", "  ")
@@ -212,44 +294,18 @@ func writeTarBytes(tw *tar.Writer, name string, b []byte) error {
 	return err
 }
 
-// writeTarFromFileWithFS copies one file into the tar, computing its SHA-256
-// over exactly the bytes archived. It copies precisely info.Size() bytes so a
-// file that grows after Stat (an actively-appended WAL segment) can neither
-// corrupt the tar (header size mismatch) nor desync the recorded hash from
-// the archived content.
-func writeTarFromFileWithFS(fsys vfs.FileSystem, tw *tar.Writer, dataDir, rel string) (File, error) {
-	full := filepath.Join(dataDir, filepath.FromSlash(rel))
-	f, err := fsys.Open(full, os.O_RDONLY, 0)
-	if err != nil {
-		return File{}, fmt.Errorf("open %s: %w", rel, err)
-	}
-	// Discarded on purpose: this is a read-only handle, so there are no
-	// buffered bytes for Close to lose, and the archived content is already
-	// hashed and written into tw by the time this runs.
-	//
-	// The explicit discard (rather than a bare `defer f.Close()`) is required
-	// now that f is a vfs.File and not an *os.File directly: errcheck's
-	// exclusion for Close is keyed to the concrete os function, not to the
-	// interface method, so a call that was invisible to the linter through
-	// *os.File becomes a real finding the moment it goes through fsys. See
-	// the same note in pkg/search/lsa_persistence.go's LoadLSAFromFileWithFS.
-	defer func() { _ = f.Close() }() //nolint:errcheck // read-only handle, nothing buffered to lose
-	// vfs.File has no Stat method (the interface is deliberately the
-	// intersection of what callers use, see pkg/vfs/vfs.go), so the size
-	// comes from fsys.Stat by path rather than from the open handle —
-	// pkg/lsm and pkg/btree read a file's size through their driver the same
-	// way.
-	info, err := fsys.Stat(full)
-	if err != nil {
-		return File{}, err
-	}
-	size := info.Size()
-	if err := tw.WriteHeader(&tar.Header{Name: rel, Mode: 0o600, Size: size, ModTime: info.ModTime()}); err != nil {
+// writeTarFromFile copies one file into the tar, computing its SHA-256 over
+// exactly the bytes archived. It copies precisely sf.size bytes so a file that
+// grows after the open (an actively-appended WAL segment) can neither corrupt
+// the tar (header size mismatch) nor desync the recorded hash from the
+// archived content.
+func writeTarFromFile(tw *tar.Writer, sf sourceFile) (File, error) {
+	if err := tw.WriteHeader(&tar.Header{Name: sf.rel, Mode: 0o600, Size: sf.size, ModTime: sf.modTime}); err != nil {
 		return File{}, err
 	}
 	h := sha256.New()
-	if _, err := io.CopyN(io.MultiWriter(tw, h), f, size); err != nil {
-		return File{}, fmt.Errorf("archive %s: %w", rel, err)
+	if _, err := io.CopyN(io.MultiWriter(tw, h), sf.f, sf.size); err != nil {
+		return File{}, fmt.Errorf("archive %s: %w", sf.rel, err)
 	}
-	return File{Path: rel, SizeBytes: size, Sha256: hex.EncodeToString(h.Sum(nil))}, nil
+	return File{Path: sf.rel, SizeBytes: sf.size, Sha256: hex.EncodeToString(h.Sum(nil))}, nil
 }

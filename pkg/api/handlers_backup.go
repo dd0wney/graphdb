@@ -28,8 +28,8 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 }
 
 // handleBackup streams a gzip+tar archive of the store (admin only). It first
-// takes a live-safe Snapshot() to flush a consistent point, then streams the
-// snapshot + wal/ + auth/ + lsa/ (+ edgestore/) with a manifest. The archive
+// takes a live-safe Snapshot() and opens the snapshot + wal/ + auth/ + lsa/
+// (+ edgestore/) of that moment, then streams them with a manifest. The archive
 // contains password hashes and all tenants' data — admin-gated; use over TLS.
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -37,11 +37,17 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
-	if err := s.graph.Snapshot(); err != nil {
+	src, err := openBackupSource(s.graph, s.dataDir)
+	if err != nil {
 		s.recordBackup("error", 0, time.Since(start))
 		s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "backup snapshot"))
 		return
 	}
+	defer func() {
+		if err := src.Close(); err != nil {
+			log.Printf("ERROR [backup close]: %v", err)
+		}
+	}()
 	ts := time.Now().UTC().Format("2006-01-02T15-04-05Z")
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition",
@@ -50,7 +56,7 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	// longer change it — the client detects truncation via gzip/tar EOF.
 	cw := &countingWriter{w: w}
 	result := "success"
-	if err := writeBackupArchive(cw, s.dataDir, BuildVersion); err != nil {
+	if err := src.WriteTo(cw, BuildVersion); err != nil {
 		log.Printf("ERROR [backup stream]: %v", err)
 		result = "error"
 	}
