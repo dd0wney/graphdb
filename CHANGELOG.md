@@ -58,8 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Upgrade if a tenant has a masking policy.** Up to v1.16.0, a policy covered whole nodes and relationships
 in REST, and whole nodes in GraphQL. A query that returned a single property, the text of a search, and the
-properties of a GraphQL edge gave the stored value. This release corrects that, and a crash of the strategy
-`tokenize`. It contains nothing else, and nothing changes for a tenant with no policy. A masked value in
+properties of a GraphQL edge gave the stored value (advisory GHSA-p4rc-4hq9-4662). This release corrects
+that, and a crash of the strategy `tokenize`. It contains nothing else, and nothing changes for a tenant with no policy. A masked value in
 these places is now text, so a client that read a number there gets a string. A policy is not access
 control: see `docs/COMPLIANCE.md` 4.3 and 4.4.
 

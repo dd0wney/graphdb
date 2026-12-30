@@ -3,7 +3,7 @@
 **Status:** proposal / living planning doc. Sketches the minor-version line from the
 v1.0.0 GA to the next major (v2.0.0).
 **Current release:** `v1.16.1` (2026-12-30, GPG-signed): a masking policy covers query columns, search
-text and GraphQL edge properties, which gave the stored value before. `v1.16.0` (2026-12-24): a REST
+text and GraphQL edge properties, which gave the stored value before (advisory GHSA-p4rc-4hq9-4662). `v1.16.0` (2026-12-24): a REST
 write stores a string in full, a node or an edge that the write-ahead log cannot replay is refused, and `POST /query` keeps white space and
 ends a `//` comment at its line (two Breaking changes). `v1.15.0` (2026-12-24): a Cypher string
 literal keeps text outside ASCII, which it stored corrupted before, and an aggregate takes any
