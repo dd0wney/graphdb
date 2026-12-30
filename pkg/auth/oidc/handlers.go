@@ -209,7 +209,7 @@ func (h *OIDCHandler) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	refreshToken, err := h.jwtManager.GenerateRefreshToken(user.ID)
+	refreshToken, err := h.jwtManager.GenerateRefreshTokenWithGeneration(user.ID, user.TokenGeneration)
 	if err != nil {
 		log.Printf("OIDC: Failed to generate refresh token: %v", err)
 		h.respondError(w, http.StatusInternalServerError, "Failed to generate refresh token")
@@ -282,7 +282,7 @@ func (h *OIDCHandler) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	refreshToken, err := h.jwtManager.GenerateRefreshToken(user.ID)
+	refreshToken, err := h.jwtManager.GenerateRefreshTokenWithGeneration(user.ID, user.TokenGeneration)
 	if err != nil {
 		log.Printf("OIDC: Failed to generate refresh token: %v", err)
 		h.respondError(w, http.StatusInternalServerError, "Failed to generate refresh token")

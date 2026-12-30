@@ -2,10 +2,8 @@ package auth
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -79,27 +77,7 @@ func (h *AuthHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // extractAndValidateToken extracts and validates JWT from Authorization header
 func (h *AuthHandler) extractAndValidateToken(r *http.Request) (*Claims, error) {
-	// Get Authorization header
-	authHeader := r.Header.Get("Authorization")
-	if authHeader == "" {
-		return nil, fmt.Errorf("missing authorization header")
-	}
-
-	// Extract token (format: "Bearer <token>")
-	parts := strings.SplitN(authHeader, " ", 2)
-	if len(parts) != 2 || parts[0] != "Bearer" {
-		return nil, fmt.Errorf("invalid authorization header format")
-	}
-
-	token := parts[1]
-
-	// Validate via the configured validator (JWT-only or JWT+OIDC).
-	claims, err := h.tokenValidator.ValidateToken(r.Context(), token)
-	if err != nil {
-		return nil, fmt.Errorf("invalid token: %w", err)
-	}
-
-	return claims, nil
+	return authenticate(r, h.tokenValidator, h.userStore)
 }
 
 func (h *AuthHandler) respondJSON(w http.ResponseWriter, status int, data any) {

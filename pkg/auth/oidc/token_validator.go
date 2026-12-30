@@ -153,6 +153,7 @@ func (v *OIDCTokenValidator) ValidateToken(ctx context.Context, tokenString stri
 		Role:      graphDBRole,
 		ExpiresAt: time.Unix(claims.ExpiresAt, 0),
 		IssuedAt:  time.Unix(claims.IssuedAt, 0),
+		External:  true,
 	}, nil
 }
 
