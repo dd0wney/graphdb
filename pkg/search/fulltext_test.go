@@ -536,6 +536,19 @@ func TestNodeContent(t *testing.T) {
 		t.Errorf("content missing body token: %q", content)
 	}
 
+	masked, ok := index.MaskedNodeContent(node.ID, func(property, text string) string {
+		if property == "title" {
+			return "***"
+		}
+		return text
+	})
+	if want := "*** The word he'd heard from the bookseller"; !ok || masked != want {
+		t.Errorf("MaskedNodeContent = %q, %v, want %q", masked, ok, want)
+	}
+	if again, _ := index.NodeContent(node.ID); again != content {
+		t.Errorf("the mask changed the stored text: %q", again)
+	}
+
 	missing, ok := index.NodeContent(999999)
 	if ok {
 		t.Errorf("expected unindexed node to return ok=false, got content=%q", missing)
