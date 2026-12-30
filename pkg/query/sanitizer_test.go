@@ -29,16 +29,14 @@ func TestSanitizeQuery(t *testing.T) {
 			expectError: false,
 		},
 		{
-			name:        "Query with <script> tag - XSS attempt",
+			name:        "<script> tag in a literal",
 			query:       "MATCH (n:Person) WHERE n.name = '<script>alert(1)</script>' RETURN n",
-			expectError: true,
-			errorType:   "forbidden pattern",
+			expectError: false,
 		},
 		{
-			name:        "Query with javascript: protocol - XSS attempt",
+			name:        "javascript: in a literal",
 			query:       "MATCH (n) SET n.url = 'javascript:alert(1)' RETURN n",
-			expectError: true,
-			errorType:   "forbidden pattern",
+			expectError: false,
 		},
 		{
 			name:        "Query with eval() - code injection attempt",
@@ -86,34 +84,29 @@ func TestSanitizeQuery(t *testing.T) {
 			errorType:   "empty",
 		},
 		{
-			name:        "Query with onclick attribute - XSS attempt",
+			name:        "onclick in a literal that holds the other quote",
 			query:       "MATCH (n) SET n.html = '<div onclick=\"alert(1)\">Click</div>' RETURN n",
-			expectError: true,
-			errorType:   "forbidden pattern",
+			expectError: false,
 		},
 		{
-			name:        "Query with onerror attribute - XSS attempt",
+			name:        "onerror in a literal",
 			query:       "MATCH (n) SET n.img = '<img src=x onerror=alert(1)>' RETURN n",
-			expectError: true,
-			errorType:   "forbidden pattern",
+			expectError: false,
 		},
 		{
-			name:        "Query with data: URL - potential XSS",
+			name:        "data: URL in a literal",
 			query:       "MATCH (n) SET n.url = 'data:text/html,<script>alert(1)</script>' RETURN n",
-			expectError: true,
-			errorType:   "forbidden pattern",
+			expectError: false,
 		},
 		{
-			name:        "Query with vbscript: protocol - XSS attempt",
+			name:        "vbscript: in a literal",
 			query:       "MATCH (n) SET n.url = 'vbscript:msgbox(1)' RETURN n",
-			expectError: true,
-			errorType:   "forbidden pattern",
+			expectError: false,
 		},
 		{
-			name:        "Query with file: protocol - potential file access",
+			name:        "file: URL in a literal",
 			query:       "MATCH (n) SET n.path = 'file:///etc/passwd' RETURN n",
-			expectError: true,
-			errorType:   "forbidden pattern",
+			expectError: false,
 		},
 		{
 			name:        "Valid query with legitimate script keyword in string",
@@ -121,16 +114,14 @@ func TestSanitizeQuery(t *testing.T) {
 			expectError: false, // Should allow 'script' in legitimate context
 		},
 		{
-			name:        "Query with iframe injection",
+			name:        "iframe in a literal",
 			query:       "MATCH (n) SET n.content = '<iframe src=\"evil.com\"></iframe>' RETURN n",
-			expectError: true,
-			errorType:   "forbidden pattern",
+			expectError: false,
 		},
 		{
-			name:        "Query with object/embed tags",
+			name:        "object tag in a literal",
 			query:       "MATCH (n) SET n.html = '<object data=\"evil.swf\"></object>' RETURN n",
-			expectError: true,
-			errorType:   "forbidden pattern",
+			expectError: false,
 		},
 		{
 			// L-5: a SQL UNION SELECT is no longer pre-parse-rejected — it's
@@ -313,7 +304,7 @@ func TestSanitizeQuery_Unicode(t *testing.T) {
 		},
 		{
 			name:        "Unicode with dangerous pattern",
-			query:       "MATCH (n) WHERE n.name = '<script>日本語</script>' RETURN n",
+			query:       "MATCH (n) WHERE n.name = '日本語' <script>日本語</script> RETURN n",
 			expectError: true,
 		},
 	}
@@ -326,6 +317,47 @@ func TestSanitizeQuery_Unicode(t *testing.T) {
 			}
 			if !tt.expectError && err != nil {
 				t.Errorf("Expected no error but got: %v", err)
+			}
+		})
+	}
+}
+
+// A pattern inside a string literal is data. The same text always passed as a
+// parameter, so the refusal protected nothing and broke correct queries. The
+// text around the literals is still checked, and the lexer decides where a
+// literal ends, so a quote cannot hide the text after it.
+func TestSanitizeQuery_IgnoresPatternsInLiterals(t *testing.T) {
+	const refused = "forbidden pattern"
+	tests := []struct{ name, query, wantErr string }{
+		{"single quotes", `RETURN 'see file:  a.txt' AS r`, ""},
+		{"double quotes", `RETURN "data: x" AS r`, ""},
+		{"escaped quote before the pattern", `RETURN 'it\'s file: a' AS r`, ""},
+		{"comment mark in a literal", `RETURN 'http://a' AS a, 'file: b' AS b`, ""},
+		{"text outside ASCII", `RETURN 'İ é 日本 file: a' AS r`, ""},
+		{"no-break space at the start", "\u00a0RETURN 'file: a' AS r", ""},
+		{"later syntax fault", `RETURN 'file: a' | 1`, ""},
+
+		{"before a literal", `RETURN eval('a') AS r`, refused},
+		{"after a literal", `RETURN 'a' AS r <script`, refused},
+		{"between two literals", `RETURN 'a' <script 'b'`, refused},
+		{"after an escaped backslash", `RETURN 'a\\' <script 'b'`, refused},
+		{"after a literal outside ASCII", `RETURN 'İİİ' <script`, refused},
+		{"after a quote in a comment", "RETURN 1 // it's\n<script", refused},
+		{"after a literal with no end", `RETURN 'a' AS r, 'b <script`, refused},
+		{"null byte in a literal", "RETURN 'a\x00b' AS r", refused},
+		{"null byte outside a literal", "RETURN 1 \x00 AS r", refused},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := SanitizeQuery(tt.query)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("SanitizeQuery(%q) = %q, %v, want an error with %q", tt.query, got, err, tt.wantErr)
+				}
+				return
+			}
+			if want := strings.TrimSpace(tt.query); err != nil || got != want {
+				t.Fatalf("SanitizeQuery(%q) = %q, %v, want %q", tt.query, got, err, want)
 			}
 		})
 	}
