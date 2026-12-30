@@ -1,8 +1,9 @@
 // Package backup builds and verifies graphdb store backup archives.
 //
 // An archive is a gzip+tar of a store's dataDir: the snapshot file,
-// rules.json (ADR 0001's uniqueness-rules registry) if present, plus the
-// wal/, auth/, lsa/, and edgestore/ trees, with a manifest trailer recording
+// rules.json (ADR 0001's uniqueness-rules registry), keycheck.json,
+// tenants.marker and tenants.json if present, plus the wal/, auth/, lsa/, and
+// edgestore/ trees, with a manifest trailer recording
 // per-file size + SHA-256 for integrity. The package has no dependency on the
 // HTTP server (pkg/api) or storage, so offline tooling (the graphdb-admin CLI)
 // can build, verify, and restore archives without opening a graph.
@@ -99,10 +100,23 @@ func walkFilesWithFS(fsys vfs.FileSystem, root string, visit func(path string) e
 }
 
 // entriesWithFS lists the files (relative to dataDir) that constitute a
-// restorable backup: the snapshot file, rules.json and keycheck.json if present, plus the
-// wal/, auth/, lsa/, and edgestore/ trees. Transient *.tmp files are
-// skipped.
+// restorable backup: the snapshot file, rules.json, keycheck.json,
+// tenants.marker and tenants.json if present, plus the wal/, auth/, lsa/, and
+// edgestore/ trees. Transient *.tmp files are skipped.
+//
+// tenants.marker is first and tenants.json is last: a restore that stops
+// anywhere between them leaves a directory that refuses to start, rather than
+// one that starts with no masking policy.
 func entriesWithFS(fsys vfs.FileSystem, dataDir string) (files []string, snapshotMode string, err error) {
+	// Asked before tenants.json: the store writes the marker after the
+	// document, so a marker seen here means the document is there below.
+	marked, err := presentWithFS(fsys, filepath.Join(dataDir, "tenants.marker"))
+	if err != nil {
+		return nil, "", err
+	}
+	if marked {
+		files = append(files, "tenants.marker")
+	}
 	switch {
 	case fileExistsWithFS(fsys, filepath.Join(dataDir, "snapshot.mmap")):
 		files, snapshotMode = append(files, "snapshot.mmap"), "mmap"
@@ -142,7 +156,27 @@ func entriesWithFS(fsys vfs.FileSystem, dataDir string) (files []string, snapsho
 			return nil, "", walkErr
 		}
 	}
+	document, err := presentWithFS(fsys, filepath.Join(dataDir, "tenants.json"))
+	if err != nil {
+		return nil, "", err
+	}
+	if document {
+		files = append(files, "tenants.json")
+	}
 	return files, snapshotMode, nil
+}
+
+// presentWithFS is fileExistsWithFS for a file that must not be left out by
+// mistake: an error that is not "absent" stops the backup.
+func presentWithFS(fsys vfs.FileSystem, p string) (bool, error) {
+	info, err := fsys.Stat(p)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("stat %s: %w", p, err)
+	}
+	return !info.IsDir(), nil
 }
 
 func fileExistsWithFS(fsys vfs.FileSystem, p string) bool {
