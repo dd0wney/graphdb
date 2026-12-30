@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dd0wney/graphdb/pkg/encryption"
 	"github.com/dd0wney/graphdb/pkg/vfs"
@@ -464,4 +465,301 @@ func TestReadTenantDocument_FailureAtTheStart(t *testing.T) {
 			t.Errorf("%s: %d operations, want at least %d", role, ops, want)
 		}
 	}
+}
+
+func TestWriteTenantDocument_AfterCloseIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	gs := openTenantStore(t, dir, nil)
+	doc, _, _ := tenantPaths(dir)
+	if err := gs.WriteTenantDocument([]byte(tenantContentA)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	before := fileBytes(t, doc)
+	if err := gs.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := gs.WriteTenantDocument([]byte(tenantContentB)); !errors.Is(err, ErrStorageClosed) {
+		t.Errorf("write: want ErrStorageClosed, got %v", err)
+	}
+	if _, found, err := gs.ReadTenantDocument(); !errors.Is(err, ErrStorageClosed) || found {
+		t.Errorf("read: want ErrStorageClosed, got found=%v err=%v", found, err)
+	}
+	if !bytes.Equal(before, fileBytes(t, doc)) {
+		t.Error("the file changed")
+	}
+}
+
+// Another process can open the directory the moment LOCK is free, so no write
+// of this store can be in progress then.
+func TestClose_WaitsForATenantWrite(t *testing.T) {
+	dir := t.TempDir()
+	gs := openTenantStore(t, dir, nil)
+	rfs := vfstest.NewRoles(vfs.OS(), "tenant", func(op vfstest.Op, name string, flag int) vfstest.Role {
+		if op == vfstest.OpRemove {
+			return vfstest.RoleUnknown
+		}
+		return classifyTenantFiles(dir)(op, name, flag)
+	})
+	// Open, write, then the fsync of the temporary file.
+	pause := rfs.PauseBeforeNthOpForRole(t, roleTenantDoc, 3)
+	gs.fs = rfs
+
+	written := make(chan error, 1)
+	go func() { written <- gs.WriteTenantDocument([]byte(tenantContentA)) }()
+	pause.Wait(t, 5*time.Second)
+	closed := make(chan error, 1)
+	go func() { closed <- gs.Close() }()
+
+	select {
+	case err := <-closed:
+		t.Errorf("Close returned during a write: %v", err)
+		closed <- err
+	case <-time.After(500 * time.Millisecond):
+	}
+	if release, err := vfs.LockFile(vfs.OS(), filepath.Join(dir, dataDirLockFile)); err == nil {
+		t.Error("LOCK is free during a write")
+		if err := release(); err != nil {
+			t.Fatalf("release: %v", err)
+		}
+	} else if !errors.Is(err, vfs.ErrLocked) {
+		t.Fatalf("lock: %v", err)
+	}
+
+	pause.Release(nil)
+	if err := <-written; err != nil {
+		t.Errorf("write: %v", err)
+	}
+	if err := <-closed; err != nil {
+		t.Errorf("close: %v", err)
+	}
+	doc, _, _ := tenantPaths(dir)
+	requireContentOnDisk(t, doc, tenantContentA)
+}
+
+// rekeyConfig is a store that can change its key: an mmap snapshot is plain.
+func rekeyConfig(dir string, engine encryption.EncryptDecrypter) StorageConfig {
+	cfg := DefaultStorageConfig(dir)
+	cfg.UseMmapSnapshot = false
+	cfg.EncryptionEngine = engine
+	return cfg
+}
+
+func openJSONStore(t *testing.T, dir string, engine encryption.EncryptDecrypter) *GraphStorage {
+	t.Helper()
+	gs, err := NewGraphStorageWithConfig(rekeyConfig(dir, engine))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	return gs
+}
+
+func TestSetEncryption_RewritesTheTenantDocument(t *testing.T) {
+	e1, e2 := testEncryptionEngine(t), otherEncryptionEngine(t, "n")
+	for name, c := range map[string]struct{ from, to encryption.EncryptDecrypter }{
+		"plain to key": {nil, e1},
+		"key to key":   {e1, e2},
+		"key to plain": {e1, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			gs := openJSONStore(t, dir, c.from)
+			if err := gs.WriteTenantDocument([]byte(tenantContentA)); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			if err := gs.SetEncryption(c.to, &mockKeyProvider{}); err != nil {
+				t.Fatalf("SetEncryption: %v", err)
+			}
+			doc, _, _ := tenantPaths(dir)
+			got, sealed, err := decodeTenantDocument(fileBytes(t, doc), c.to)
+			if err != nil || string(got) != tenantContentA || sealed != (c.to != nil) {
+				t.Fatalf("after the key change: %q sealed=%v err=%v", got, sealed, err)
+			}
+			if err := gs.Close(); err != nil {
+				t.Fatalf("close: %v", err)
+			}
+			re := openJSONStore(t, dir, c.to)
+			defer func() { _ = re.Close() }()
+			requireTenantDocument(t, re, tenantContentA)
+		})
+	}
+
+	t.Run("absent stays absent", func(t *testing.T) {
+		dir := t.TempDir()
+		gs := openJSONStore(t, dir, e1)
+		defer func() { _ = gs.Close() }()
+		if err := gs.SetEncryption(e2, &mockKeyProvider{}); err != nil {
+			t.Fatalf("SetEncryption: %v", err)
+		}
+		doc, _, marker := tenantPaths(dir)
+		if fileBytes(t, doc) != nil || fileBytes(t, marker) != nil {
+			t.Error("a key change made a tenant file")
+		}
+	})
+}
+
+func TestSetEncryption_DamagedTenantDocumentChangesNothing(t *testing.T) {
+	dir := t.TempDir()
+	e1 := testEncryptionEngine(t)
+	gs := openJSONStore(t, dir, e1)
+	defer func() { _ = gs.Close() }()
+	doc, _, _ := tenantPaths(dir)
+	putFile(t, doc, []byte(`SECRET`))
+	keyCheck := readKeyCheckFile(t, dir)
+	err := gs.SetEncryption(otherEncryptionEngine(t, "n"), &mockKeyProvider{})
+	if !errors.Is(err, ErrTenantDocumentDamaged) {
+		t.Fatalf("want ErrTenantDocumentDamaged, got %v", err)
+	}
+	if string(fileBytes(t, doc)) != `SECRET` || !bytes.Equal(readKeyCheckFile(t, dir), keyCheck) {
+		t.Error("a refused key change changed a file")
+	}
+}
+
+const (
+	roleKeyCheck vfstest.Role = "keycheck"
+	roleRuleFile vfstest.Role = "rule-file"
+)
+
+func classifyKeyedFiles(dir string) vfstest.Classifier {
+	tenant := classifyTenantFiles(dir)
+	return func(op vfstest.Op, name string, flag int) vfstest.Role {
+		switch strings.TrimSuffix(filepath.Base(name), ".new") {
+		case "keycheck.json":
+			return roleKeyCheck
+		case "rules.json":
+			return roleRuleFile
+		}
+		return tenant(op, name, flag)
+	}
+}
+
+func TestSetEncryption_RestoresAllThreeFiles(t *testing.T) {
+	e1 := testEncryptionEngine(t)
+	for name, to := range map[string]encryption.EncryptDecrypter{"new key": otherEncryptionEngine(t, "n"), "no key": nil} {
+		for _, role := range []vfstest.Role{roleRuleFile, roleTenantDoc, roleKeyCheck, roleDataDir} {
+			t.Run(name+"/"+string(role), func(t *testing.T) {
+				failures := 0
+				for n := 1; ; n++ {
+					dir := t.TempDir()
+					gs := openJSONStore(t, dir, e1)
+					if err := gs.RegisterUniquenessRule(sealedTestRule); err != nil {
+						t.Fatalf("register: %v", err)
+					}
+					if err := gs.WriteTenantDocument([]byte(tenantContentA)); err != nil {
+						t.Fatalf("write: %v", err)
+					}
+					paths := []string{uniquenessRulesPath(dir), tenantDocumentPath(dir), keyCheckPath(dir)}
+					before := make([][]byte, len(paths))
+					for i, path := range paths {
+						before[i] = fileBytes(t, path)
+					}
+
+					rfs := vfstest.NewRoles(vfs.OS(), "rekey", classifyKeyedFiles(dir))
+					rfs.FailNthOpForRole(role, n)
+					gs.fs = rfs
+					err := gs.SetEncryption(to, &mockKeyProvider{})
+					gs.fs = vfs.OS()
+					key, fired := rfs.FiredKey()
+
+					want := e1
+					if err == nil {
+						// No fault fired, or it hit a read whose result only
+						// words an error message.
+						if fired && key.Op != vfstest.OpOpen && key.Op != vfstest.OpRead && key.Op != vfstest.OpClose {
+							t.Errorf("%s: SetEncryption reported success", key)
+						}
+					} else {
+						failures++
+						for i, path := range paths {
+							if !bytes.Equal(fileBytes(t, path), before[i]) {
+								t.Errorf("%s: %s changed after %v", key, filepath.Base(path), err)
+							}
+						}
+					}
+					if fileBytes(t, tenantDocumentPath(dir)+".new") != nil {
+						t.Errorf("%s: a temporary file stayed", key)
+					}
+					if err := gs.Close(); err != nil {
+						t.Fatalf("%s: close: %v", key, err)
+					}
+					var openWith encryption.EncryptDecrypter = want
+					if err == nil {
+						openWith = to
+					}
+					re := openJSONStore(t, dir, openWith)
+					requireTenantDocument(t, re, tenantContentA)
+					if err := re.Close(); err != nil {
+						t.Fatalf("%s: close: %v", key, err)
+					}
+					if !fired {
+						break
+					}
+				}
+				if failures == 0 {
+					t.Errorf("no fault of %s made SetEncryption fail", role)
+				}
+			})
+		}
+	}
+}
+
+// A write that ran beside a key change would seal the document under the old
+// key after the change rewrote it, and no key would then open the store.
+func TestSetEncryption_HoldsOffATenantWrite(t *testing.T) {
+	dir := t.TempDir()
+	e1, e2 := testEncryptionEngine(t), otherEncryptionEngine(t, "n")
+	gs := openJSONStore(t, dir, e1)
+	defer func() { _ = gs.Close() }()
+	if err := gs.WriteTenantDocument([]byte(tenantContentA)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	rfs := vfstest.NewRoles(vfs.OS(), "rekey", classifyKeyedFiles(dir))
+	// Read of the old keycheck.json (open, reads, close), then its publish. The
+	// rename is after the tenant document and before the new key is active.
+	pause := rfs.PauseBeforeNthOpForRole(t, roleKeyCheck, keyCheckRenameOp(t))
+	gs.fs = rfs
+
+	changed := make(chan error, 1)
+	go func() { changed <- gs.SetEncryption(e2, &mockKeyProvider{}) }()
+	pause.Wait(t, 5*time.Second)
+	written := make(chan error, 1)
+	go func() { written <- gs.WriteTenantDocument([]byte(tenantContentB)) }()
+	select {
+	case err := <-written:
+		t.Errorf("a write ran during the key change: %v", err)
+		written <- err
+	case <-time.After(500 * time.Millisecond):
+	}
+	pause.Release(nil)
+	if err := <-changed; err != nil {
+		t.Fatalf("SetEncryption: %v", err)
+	}
+	if err := <-written; err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	doc, _, _ := tenantPaths(dir)
+	got, _, err := decodeTenantDocument(fileBytes(t, doc), e2)
+	if err != nil || string(got) != tenantContentB {
+		t.Fatalf("under the new key: %q, %v", got, err)
+	}
+}
+
+// keyCheckRenameOp counts the operations on keycheck.json up to its rename, so
+// that the test above does not hold a number that a new read would move.
+func keyCheckRenameOp(t *testing.T) int {
+	t.Helper()
+	dir := t.TempDir()
+	gs := openJSONStore(t, dir, testEncryptionEngine(t))
+	defer func() { _ = gs.Close() }()
+	rfs := vfstest.NewRoles(vfs.OS(), "count", classifyKeyedFiles(dir))
+	gs.fs = rfs
+	if err := gs.SetEncryption(otherEncryptionEngine(t, "n"), &mockKeyProvider{}); err != nil {
+		t.Fatalf("SetEncryption: %v", err)
+	}
+	for i, op := range rfs.Trace(roleKeyCheck) {
+		if op == vfstest.OpRename.String() {
+			return i + 1
+		}
+	}
+	t.Fatal("no rename of keycheck.json")
+	return 0
 }

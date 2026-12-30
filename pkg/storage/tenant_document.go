@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/dd0wney/graphdb/pkg/encryption"
 	"github.com/dd0wney/graphdb/pkg/vfs"
 )
 
@@ -143,6 +144,27 @@ func (gs *GraphStorage) WriteTenantDocument(content []byte) error {
 		}
 	}
 	return nil
+}
+
+// rekeyTenantDocument returns the present bytes of tenants.json and the bytes
+// to write under engine. Both are nil when there is no file. Caller holds
+// tenantDocMu.
+func (gs *GraphStorage) rekeyTenantDocument(engine encryption.EncryptDecrypter) (before, after []byte, err error) {
+	path := tenantDocumentPath(gs.dataDir)
+	before, err = gs.readTenantFile(path)
+	if err != nil || before == nil {
+		return nil, nil, err
+	}
+	oldEngine, _ := gs.rulesSealState()
+	content, _, err := decodeTenantDocument(before, oldEngine)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	after, err = encodeTenantDocument(content, engine)
+	if err != nil {
+		return nil, nil, err
+	}
+	return before, after, nil
 }
 
 // publishTenantDocument replaces tenants.json through a temporary file that is
