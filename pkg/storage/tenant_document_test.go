@@ -763,3 +763,23 @@ func keyCheckRenameOp(t *testing.T) int {
 	t.Fatal("no rename of keycheck.json")
 	return 0
 }
+
+// An fsync that failed must not run again on the same file. A temporary file
+// that an earlier run left is such a file. The link shows whether a write used
+// it again.
+func TestWriteTenantDocument_UsesANewTemporaryFile(t *testing.T) {
+	dir := t.TempDir()
+	gs := openTenantStore(t, dir, nil)
+	_, tmp, _ := tenantPaths(dir)
+	putFile(t, tmp, []byte("left behind"))
+	witness := tmp + ".witness"
+	if err := os.Link(tmp, witness); err != nil {
+		t.Skipf("no hard links: %v", err)
+	}
+	if err := gs.WriteTenantDocument([]byte(tenantContentA)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if got := string(fileBytes(t, witness)); got != "left behind" {
+		t.Errorf("the write used the old temporary file again: %q", got)
+	}
+}
