@@ -1,7 +1,7 @@
 # Design: a tenant registry that survives a restart
 
 **Date**: 2026-12-30
-**Status**: approved on 2026-12-30, not implemented
+**Status**: approved on 2026-12-30. The repairs before it are #813, #814, #815 and the backup repair. The file and the registry are not merged yet.
 **Coord task**: `graphdb:v1.4-tenant-registry-persistence`
 **Read at revision**: `88ce0c5`. Line numbers below are from this revision.
 
