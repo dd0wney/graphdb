@@ -276,8 +276,6 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 
 	// Guard BEFORE any cascade: the default tenant is undeletable, and a
 	// missing tenant is a 404 — don't cascade graph data for a non-tenant.
-	// (Cascade-before-record-delete is retry-safe: the record soft-delete is
-	// last, so a mid-cascade failure leaves the tenant re-deletable.)
 	if tenantID == tenant.DefaultTenantID {
 		s.respondError(w, http.StatusForbidden, "cannot delete default tenant")
 		return
@@ -287,7 +285,16 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 1. Cascade the tenant's graph data — nodes, edges, per-tenant indexes,
+	// 1. Save "suspended" before any data goes away. A failed save then
+	//    leaves the tenant as it was, and each later failure leaves it
+	//    closed to data requests with its masking policy in place. A repeat
+	//    of a completed delete finds it deleted, which is closed too.
+	if err := s.registry.Suspend(tenantID); err != nil && !errors.Is(err, tenant.ErrTenantDeleted) {
+		s.respondTenantChangeError(w, err)
+		return
+	}
+
+	// 2. Cascade the tenant's graph data — nodes, edges, per-tenant indexes,
 	//    and vector-index definitions (#223). Without this the tenant's data
 	//    stayed queryable under its ID after the record was deleted.
 	//
@@ -295,7 +302,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	//    individual delete (it completes both passes instead of aborting —
 	//    see its doc comment in tenant_operations.go), returning it
 	//    wrapped alongside the counts. That outcome is remembered as
-	//    walErr and does NOT return here: steps 2-4 below (search index
+	//    walErr and does NOT return here: steps 3-5 below (search index
 	//    cleanup, WAL compaction, tenant record delete, audit log) still
 	//    need to run — the cascade completed, so the tenant offboarding
 	//    should too — and the 202-vs-200 choice is made once, after all
@@ -305,13 +312,13 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	var walErr error
 	if err != nil {
 		if !errors.Is(err, storage.ErrWALWriteFailed) {
-			s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "delete tenant data"))
+			s.respondDeleteIncomplete(w, tenantID, "data", err)
 			return
 		}
 		walErr = err
 	}
 
-	// 2. Drop the tenant's server-owned search indexes. LSA must be unlinked
+	// 3. Drop the tenant's server-owned search indexes. LSA must be unlinked
 	//    on disk too (else LoadAll resurrects it on restart); FTS is in-memory.
 	//    A failure to remove the on-disk LSA snapshot is NOT swallowed
 	//    (security audit M-2): that file holds the deleted tenant's full
@@ -323,9 +330,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	if s.lsaIndexes != nil {
 		s.lsaIndexes.Delete(tenantID)
 		if rmErr := search.DeleteLSASnapshot(filepath.Join(s.dataDir, "lsa"), tenantID); rmErr != nil {
-			log.Printf("tenant delete %q: LSA snapshot cleanup failed: %v", tenantID, rmErr)
-			s.respondError(w, http.StatusInternalServerError,
-				"tenant graph data deleted, but the on-disk search snapshot could not be removed; retry the delete to complete erasure")
+			s.respondDeleteIncomplete(w, tenantID, "LSA snapshot cleanup", rmErr)
 			return
 		}
 	}
@@ -333,7 +338,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 		s.searchIndexes.Delete(tenantID)
 	}
 
-	// 3. Purge the tenant's WAL records (security audit M-1 / DR-1): the
+	// 4. Purge the tenant's WAL records (security audit M-1 / DR-1): the
 	//    cascade above appended OpDelete* entries, but the tenant's
 	//    original OpCreate* entries — its full property data — stay in
 	//    the WAL until the next snapshot+truncate, which on a long-
@@ -342,15 +347,14 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	//    losing concurrent writers' entries. Loud-fail like the LSA file
 	//    above: the delete is re-runnable, so the operator retries.
 	if err := s.graph.CompactWAL(); err != nil {
-		log.Printf("tenant delete %q: WAL compaction failed: %v", tenantID, err)
-		s.respondError(w, http.StatusInternalServerError,
-			"tenant graph data deleted, but the write-ahead log could not be purged; retry the delete to complete erasure")
+		s.respondDeleteIncomplete(w, tenantID, "WAL compaction", err)
 		return
 	}
 
-	// 4. Save the final record and remove the masking policy (idempotent).
+	// 5. Save the final record and remove the masking policy (idempotent).
+	//    This is last: the policy must stay as long as data can stay.
 	if _, err := s.registry.FinishDelete(tenantID); err != nil {
-		s.respondTenantChangeError(w, err)
+		s.respondDeleteIncomplete(w, tenantID, "final record", err)
 		return
 	}
 
@@ -368,7 +372,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	})
 
 	// walErr is non-nil when at least one node or edge delete's WAL append
-	// failed during the cascade above (step 1) — the whole cascade still
+	// failed during the cascade above (step 2) — the whole cascade still
 	// ran to completion and every later step (search index cleanup, WAL
 	// compaction, tenant record delete, audit log) still happened, but the
 	// deletes it carries are not all durable yet.
@@ -543,9 +547,17 @@ func (s *Server) handleActivateTenant(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// respondTenantChangeError answers an error of a registry change. Only an
-// error with a fixed text reaches the client: the error of a failed save holds
-// the path of the data directory and the text of the file system.
+// The fixed texts of a change that could not be saved. A client gets no other
+// text: the error of a save holds the path of the data directory and the text
+// of the file system.
+const (
+	tenantNotSavedMessage      = "The change was not saved."
+	tenantResultUnknownMessage = "The result is not known. Send the request again."
+	tenantTooLargeMessage      = "The change was not saved: the tenant list and the masking policies are too large."
+	deleteNotCompleteMessage   = "The delete is not complete. Send the request again."
+)
+
+// respondTenantChangeError answers an error of a registry change.
 func (s *Server) respondTenantChangeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, tenant.ErrTenantNotFound):
@@ -555,8 +567,23 @@ func (s *Server) respondTenantChangeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, tenant.ErrInvalidTenantID), errors.Is(err, tenant.ErrInvalidTenantName):
 		s.respondError(w, http.StatusBadRequest, err.Error())
 	default:
-		s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "save tenant change"))
+		log.Printf("ERROR [save tenant change]: %v", err)
+		switch {
+		case errors.Is(err, tenant.ErrDocumentTooLarge):
+			s.respondError(w, http.StatusRequestEntityTooLarge, tenantTooLargeMessage)
+		case errors.Is(err, tenant.ErrResultUnknown):
+			s.respondError(w, http.StatusInternalServerError, tenantResultUnknownMessage)
+		default:
+			s.respondError(w, http.StatusInternalServerError, tenantNotSavedMessage)
+		}
 	}
+}
+
+// respondDeleteIncomplete answers a delete that stopped after the tenant was
+// suspended. The same request completes it.
+func (s *Server) respondDeleteIncomplete(w http.ResponseWriter, tenantID, step string, err error) {
+	log.Printf("ERROR [tenant delete %q: %s]: %v", tenantID, step, err)
+	s.respondError(w, http.StatusInternalServerError, deleteNotCompleteMessage)
 }
 
 // tenantToResponse converts a tenant to API response format

@@ -267,8 +267,9 @@ func NewServerWithDataDir(graph *storage.GraphStorage, port int, dataDir string)
 		serverEnv = "live"
 	}
 
-	// Tenant checks and tenant routes are enabled by default. Masking policies
-	// work without them.
+	// Tenant routes, and the need for a tenant record, are enabled by default.
+	// Masking policies, and the refusal of a suspended or deleted tenant, work
+	// without them.
 	tenantsEnabled := os.Getenv("TENANT_ENABLED") != "false"
 	if tenantsEnabled {
 		log.Printf("✅ Multi-tenancy enabled (default tenant: %s)", tenant.DefaultTenantID)

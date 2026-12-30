@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"log"
 	"net/http"
 
@@ -37,20 +38,28 @@ func (s *Server) withTenant(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		// GetActive — not Get — so a suspended or deleted tenant is rejected
-		// here rather than retaining access until its JWT expires (security
-		// audit H-1). The same state then gives the masking policy, so a
+		// The same state gives the status and then the masking policy, so a
 		// delete in the middle of the request cannot remove the mask.
 		state := s.readState()
-		if s.tenantsEnabled {
-			if _, err := state.GetActive(tenantID); err != nil {
-				s.respondError(w, http.StatusForbidden, "Tenant not found or inactive")
-				return
-			}
+		if s.tenantRefused(state, tenantID) {
+			s.respondError(w, http.StatusForbidden, "Tenant not found or inactive")
+			return
 		}
 
 		s.serveInTenant(w, r, next, tenantID, state)
 	}
+}
+
+// tenantRefused reports that a tenant may not reach data. A suspended or
+// deleted tenant is rejected here rather than retaining access until its JWT
+// expires (security audit H-1). With TENANT_ENABLED=false a tenant needs no
+// record, but the setting must not open a tenant that was closed.
+func (s *Server) tenantRefused(state requestState, tenantID string) bool {
+	_, err := state.GetActive(tenantID)
+	if err == nil {
+		return false
+	}
+	return s.tenantsEnabled || !errors.Is(err, tenant.ErrTenantNotFound)
 }
 
 // withTenantForAdmin is withTenant without the status check for an
@@ -150,11 +159,9 @@ func (s *Server) requireTenant(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		if s.tenantsEnabled {
-			if _, err := s.readState().GetActive(tenantID); err != nil {
-				s.respondError(w, http.StatusForbidden, "Tenant not found or inactive")
-				return
-			}
+		if s.tenantRefused(s.readState(), tenantID) {
+			s.respondError(w, http.StatusForbidden, "Tenant not found or inactive")
+			return
 		}
 
 		next.ServeHTTP(w, r)
