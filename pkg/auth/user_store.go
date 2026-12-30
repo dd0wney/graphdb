@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -18,8 +19,9 @@ var (
 	ErrWeakPassword       = errors.New("password must be at least 8 characters")
 	ErrInvalidUsername    = errors.New("username must be 3-50 alphanumeric characters")
 	ErrPasswordHashFailed = errors.New("failed to hash password")
-	// ErrUsersNotSaved means the change could not be written to disk, so it was
-	// not made. It is safe to repeat the change.
+	// ErrUsersNotSaved means the change could not be written to disk safely. It
+	// has no effect in the running server, but a restart can show it if the disk
+	// failed at the last step. Repeat the change until it succeeds.
 	ErrUsersNotSaved = errors.New("the user change could not be saved")
 	// ErrTokenRevoked means the token is older than the last password change,
 	// role change or revocation of its user.
@@ -61,11 +63,19 @@ type User struct {
 	AuthProvider  AuthProvider `json:"auth_provider,omitempty"`
 	OIDCSubject   string       `json:"oidc_subject,omitempty"` // OIDC 'sub' claim - unique per issuer
 	OIDCIssuer    string       `json:"oidc_issuer,omitempty"`  // OIDC issuer URL
+	OIDCRole      string       `json:"oidc_role,omitempty"`    // Role that the provider gave at the last login
 	Email         string       `json:"email,omitempty"`        // User's email (from OIDC or manual)
 	EmailVerified bool         `json:"email_verified,omitempty"`
 	DisplayName   string       `json:"display_name,omitempty"`  // Full name from OIDC
 	Picture       string       `json:"picture,omitempty"`       // Profile picture URL
 	LastLoginAt   int64        `json:"last_login_at,omitempty"` // Last successful login timestamp
+}
+
+// revokeTokens moves the user to a new token generation. The clock keeps a value
+// from coming back: after the restore of an older file, a count alone would
+// reach the generation of a token from before the restore again.
+func (u *User) revokeTokens() {
+	u.TokenGeneration = max(u.TokenGeneration+1, int(time.Now().Unix()))
 }
 
 // IsOIDCUser returns true if the user was provisioned via OIDC
@@ -131,8 +141,8 @@ func (s *UserStore) put(user *User) error {
 	return s.replace(users)
 }
 
-// replace saves users and then makes them the state of the store. The order is
-// what lets an error mean that nothing changed. Caller holds changeMu.
+// replace saves users and then makes them the state of the store. In this order
+// no request sees a change that a restart can lose. Caller holds changeMu.
 func (s *UserStore) replace(users map[string]*User) error {
 	if s.dataDir != "" {
 		if err := writeUsers(s.dataDir, users); err != nil {
@@ -298,7 +308,7 @@ func (s *UserStore) UpdateUserRole(userID, newRole string) error {
 	// until they expire — bumping the counter forces re-auth at the new role.
 	return s.change(userID, func(user *User) {
 		user.Role = newRole
-		user.TokenGeneration++
+		user.revokeTokens()
 	})
 }
 
@@ -335,7 +345,7 @@ func (s *UserStore) ChangePassword(userID, newPassword string) error {
 	// change must invalidate sessions issued under the old password.
 	return s.change(userID, func(user *User) {
 		user.PasswordHash = hashedPassword
-		user.TokenGeneration++
+		user.revokeTokens()
 	})
 }
 
@@ -346,7 +356,7 @@ func (s *UserStore) ChangePassword(userID, newPassword string) error {
 func (s *UserStore) RevokeUserTokens(userID string) error {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
-	return s.change(userID, func(user *User) { user.TokenGeneration++ })
+	return s.change(userID, (*User).revokeTokens)
 }
 
 // Helper functions
@@ -448,9 +458,15 @@ func (s *UserStore) CreateOrUpdateOIDCUser(info *OIDCUserInfo, createdAt int64) 
 		user.Picture = info.Picture
 		user.LastLoginAt = createdAt
 
-		// Update role if provided (don't downgrade, only upgrade)
-		if info.Role != "" && rolePriority(info.Role) > rolePriority(user.Role) {
-			user.Role = info.Role
+		// The last change of the role counts. The provider can raise and lower
+		// it, and a login with no change at the provider keeps the role that
+		// an administrator set here.
+		if info.Role != "" && info.Role != user.OIDCRole {
+			user.OIDCRole = info.Role
+			if user.Role != info.Role {
+				user.Role = info.Role
+				user.revokeTokens()
+			}
 		}
 
 		// The time of the last login alone is not worth a write to disk at
@@ -480,6 +496,7 @@ func (s *UserStore) CreateOrUpdateOIDCUser(info *OIDCUserInfo, createdAt int64) 
 			AuthProvider:  AuthProviderOIDC,
 			OIDCSubject:   info.Subject,
 			OIDCIssuer:    info.Issuer,
+			OIDCRole:      info.Role,
 			Email:         info.Email,
 			EmailVerified: info.EmailVerified,
 			DisplayName:   info.Name,
@@ -557,18 +574,4 @@ func indexByte(s string, c byte) int {
 		}
 	}
 	return -1
-}
-
-// rolePriority returns the priority of a role (higher = more privileged)
-func rolePriority(role string) int {
-	switch role {
-	case RoleAdmin:
-		return 3
-	case RoleEditor:
-		return 2
-	case RoleViewer:
-		return 1
-	default:
-		return 0
-	}
 }

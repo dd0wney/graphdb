@@ -85,24 +85,24 @@ func NewServerWithDataDir(graph *storage.GraphStorage, port int, dataDir string)
 
 	// Load persisted auth data
 	authDataDir := dataDir + "/auth"
+	// A start with an empty list would lose the users: the next save writes over
+	// the file that could not be read.
 	if err := userStore.LoadUsers(authDataDir); err != nil {
-		log.Printf("⚠️  Warning: Failed to load users from disk: %v", err)
-	} else if len(userStore.ListUsers()) > 0 {
+		return nil, fmt.Errorf("cannot read %s/users.json, so the server does not start: %w. Restore the file from a backup, or move it away to start with a new administrator", authDataDir, err)
+	}
+	if len(userStore.ListUsers()) > 0 {
 		log.Printf("✅ Loaded %d users from disk", len(userStore.ListUsers()))
 	}
 
 	if err := apiKeyStore.LoadAPIKeys(authDataDir); err != nil {
-		log.Printf("⚠️  Warning: Failed to load API keys from disk: %v", err)
-	} else {
-		// Count non-revoked keys
-		allUsers := userStore.ListUsers()
-		keyCount := 0
-		for _, u := range allUsers {
-			keyCount += len(apiKeyStore.ListKeys(u.ID))
-		}
-		if keyCount > 0 {
-			log.Printf("✅ Loaded %d API keys from disk", keyCount)
-		}
+		return nil, fmt.Errorf("cannot read %s/apikeys.json, so the server does not start: %w. Restore the file from a backup, or move it away and create each API key again", authDataDir, err)
+	}
+	keyCount := 0
+	for _, u := range userStore.ListUsers() {
+		keyCount += len(apiKeyStore.ListKeys(u.ID))
+	}
+	if keyCount > 0 {
+		log.Printf("✅ Loaded %d API keys from disk", keyCount)
 	}
 
 	jwtManager, err := auth.NewJWTManager(jwtSecret, auth.DefaultTokenDuration, auth.DefaultRefreshTokenDuration)
@@ -255,7 +255,9 @@ func NewServerWithDataDir(graph *storage.GraphStorage, port int, dataDir string)
 
 	// After the administrator above: that one must exist also when the disk
 	// refuses the write.
-	userStore.PersistTo(authDataDir)
+	if dataDir != "" {
+		userStore.PersistTo(authDataDir)
+	}
 
 	// Determine server environment for API key enforcement
 	serverEnv := "test" // default to test for safety

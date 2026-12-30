@@ -183,10 +183,13 @@ func (s *Server) handleRevokeAPIKey(w http.ResponseWriter, r *http.Request, keyI
 		return
 	}
 
-	// Persist to disk. Same trade-off as CreateAPIKey above — don't
-	// fail the request, but surface the error so operators can see it.
+	// Unlike a lost new key, a lost revocation gives access back at the next
+	// restart. The caller must know, and can repeat the request.
 	if err := s.SaveAuthData(); err != nil {
 		log.Printf("api key revoke: persist auth data failed: %v", err)
+		s.respondError(w, http.StatusInternalServerError,
+			"The key is revoked, but the server could not save this. Send the request again. Without it, the key works again after a restart.")
+		return
 	}
 
 	s.respondJSON(w, http.StatusOK, map[string]any{
