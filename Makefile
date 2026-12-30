@@ -43,28 +43,27 @@ GOFLAGS :=
 TEST_TIMEOUT := 10m
 BENCH_TIME := 5s
 
-# Packages the CI test jobs cover. pkg/api + pkg/graphql were historically
-# absent from this list, so CI never ran the REST/GraphQL test suites — that
-# gap let a deterministically-red pkg/api test merge under green CI (#344,
-# surfaced while fixing #224). They run in parallel with the others, so the
-# slow pole (pkg/storage) still dominates wall-clock.
-#
-# ./cmd/... is included as a unit (not just cmd/graphdb-admin) to future-proof:
-# only graphdb-admin has tests today, but listing the whole tree means a test
-# added to ANY cmd binary later auto-runs in CI instead of silently skipping
-# (the #344/#348 trap). The test-less cmd mains are a ~1s compile no-op here and
-# are already compile-checked by `go vet ./...`.
-TEST_PKGS := ./pkg/storage/... ./pkg/lsm/... ./pkg/query/... \
-	./pkg/algorithms/... ./pkg/parallel/... ./pkg/wal/... \
-	./pkg/api/... ./pkg/graphql/... ./cmd/...
+# Packages the CI test jobs cover: all of them. This was a list of names until
+# 2026-12-30, and a list forgets: it missed pkg/api and pkg/graphql (#344), then
+# 43 packages with tests, pkg/tenant, pkg/masking, pkg/auth and pkg/backup among
+# them. The patterns also keep the gitignored enterprise-plugins tree out, which
+# ./... would not.
+TEST_PKGS := ./pkg/... ./cmd/...
 
-# Race detector omits ./pkg/api/...: its server-spinning suite exceeds the 10m
-# budget under -race -p 2 (a timeout, NOT a data race). pkg/graphql and ./cmd/...
-# are race-clean and fast, so they stay in.
-# Coverage scope. Mirrors RACE_PKGS minus ./cmd/...: 13 of those binaries are
-# benchmark mains with no tests, and including them moves the total from 79.5%
-# to 52.9% without saying anything about test quality. ./pkg/api/... stays out
-# for the reason test-cover already documents.
+# The race detector leaves out four packages for their cost, not for a race.
+# pkg/api starts servers and needs 30 minutes. pkg/auth, pkg/security and pkg/tls
+# spend their time on password hashes and keys, which the detector makes much
+# slower: pkg/security takes 14 s without it and had not finished after 170 s with
+# it (measured 2026-12-30 on a developer machine).
+# The match is exact, so pkg/auth/oidc and every new package are in.
+RACE_SKIP := pkg/api pkg/auth pkg/security pkg/tls
+# Not := because the list costs a `go list`, and only test-race needs it.
+RACE_PKGS = $(shell $(GO) list $(TEST_PKGS) | grep -vxF $(RACE_SKIP:%=-e github.com/dd0wney/graphdb/%))
+
+# Coverage scope: the core packages. ./cmd/... stays out because 13 of those
+# binaries are benchmark mains with no tests, and including them moves the total
+# from 79.5% to 52.9% without saying anything about test quality. ./pkg/api/...
+# stays out for the reason test-cover already documents.
 COVER_PKGS := ./pkg/storage/... ./pkg/lsm/... ./pkg/query/... \
 	./pkg/algorithms/... ./pkg/parallel/... ./pkg/wal/... \
 	./pkg/graphql/...
@@ -74,10 +73,6 @@ COVER_PKGS := ./pkg/storage/... ./pkg/lsm/... ./pkg/query/... \
 # refusal rather than a result.
 DCCC_PKGS := $(COVER_PKGS) ./pkg/vfs/... ./pkg/alloc/... ./pkg/api/...
 PROFILE ?= $(COVERAGE_DIR)/dccc.out
-
-RACE_PKGS := ./pkg/storage/... ./pkg/lsm/... ./pkg/query/... \
-	./pkg/algorithms/... ./pkg/parallel/... ./pkg/wal/... \
-	./pkg/graphql/... ./cmd/...
 
 # Build variables
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
@@ -112,7 +107,7 @@ test-short:
 
 ## test-race: Run tests with race detector
 # -p 2 caps package-parallelism to fit the race detector's memory footprint
-# inside the GitHub-hosted runner's 7GB. Uses RACE_PKGS (omits pkg/api).
+# inside the GitHub-hosted runner's 7GB. Uses RACE_PKGS (omits four slow packages).
 test-race:
 	@echo "Running tests with race detector..."
 	$(GO) test -race -p 2 -timeout $(TEST_TIMEOUT) $(RACE_PKGS)
