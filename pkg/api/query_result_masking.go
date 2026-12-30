@@ -6,6 +6,7 @@ import (
 
 	"github.com/dd0wney/graphdb/pkg/masking"
 	"github.com/dd0wney/graphdb/pkg/query"
+	"github.com/dd0wney/graphdb/pkg/storage"
 )
 
 // maskResultRows applies the tenant's masking policy to property values that a
@@ -30,6 +31,26 @@ func (s *Server) maskResultRows(ctx context.Context, q *query.Query, columns []s
 		}
 	}
 	return rows
+}
+
+// maskLinkList masks the links that a variable-length pattern binds. The list
+// keeps the internal form that v1.16.0 gives it, with each value in base64: a
+// patch release must not change it. The next minor release does.
+func (s *Server) maskLinkList(ctx context.Context, links []*storage.Edge) []*storage.Edge {
+	policy := s.tenantMaskingPolicy(ctx)
+	if !policy.MasksAny() {
+		return links
+	}
+	masked := make([]*storage.Edge, len(links))
+	for i, link := range links {
+		if link == nil {
+			continue
+		}
+		edge := *link
+		edge.Properties = policy.ApplyToStorageValues(link.Properties, s.masker)
+		masked[i] = &edge
+	}
+	return masked
 }
 
 func maskExposedValue(policy *masking.Policy, masker *masking.Masker, exposure query.Exposure, value any) any {

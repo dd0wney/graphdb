@@ -310,3 +310,28 @@ func TestMasking_Query_KeepsRowsAndNulls(t *testing.T) {
 		t.Errorf("want the row %v for the person with no SSN, got %v", missing, rows)
 	}
 }
+
+// v1.16.0 returns the links of a variable-length pattern in the internal form.
+// The mask changes the value and nothing else.
+func TestMasking_Query_LinkListKeepsItsForm(t *testing.T) {
+	server, token := newMaskedQueryServer(t)
+	const links = "MATCH (a:Person)-[r:KNOWS*1..2]->(b:Person) RETURN r"
+	_, before := maskedQuery(t, server, token, links)
+	setMaskingPolicy(t, server, token, maskingPolicyRequest{Properties: map[string]masking.MaskingStrategy{"ssn": masking.StrategyRedact}})
+	_, after := maskedQuery(t, server, token, links)
+
+	stored := func(rows []map[string]any) map[string]any {
+		link := rows[0]["r"].([]any)[0].(map[string]any)
+		return link["Properties"].(map[string]any)["ssn"].(map[string]any)
+	}
+	if got, want := stored(before)["Data"], base64.StdEncoding.EncodeToString([]byte(secretSSN)); got != want {
+		t.Errorf("no policy: Data = %v, want %v", got, want)
+	}
+	if got, want := stored(after)["Data"], base64.StdEncoding.EncodeToString([]byte("[REDACTED]")); got != want {
+		t.Errorf("with a policy: Data = %v, want %v", got, want)
+	}
+	stored(before)["Data"], stored(after)["Data"] = "", ""
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("the form changed:\n%v\n%v", before, after)
+	}
+}
