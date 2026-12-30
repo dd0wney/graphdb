@@ -2,7 +2,6 @@ package search
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/dd0wney/graphdb/pkg/storage"
 )
@@ -62,23 +61,23 @@ func (fti *FullTextIndex) IndexNodes(labels []string, properties []string) error
 // indexNode indexes a single node (must be called with lock held)
 func (fti *FullTextIndex) indexNode(node *storage.Node, properties []string) {
 	// Extract text content from specified properties
-	var textParts []string
+	var parts []textPart
 	for _, prop := range properties {
 		if val, ok := node.Properties[prop]; ok {
 			if val.Type == storage.TypeString {
 				if str, err := val.AsString(); err == nil {
-					textParts = append(textParts, str)
+					parts = append(parts, textPart{property: prop, text: str})
 				}
 			}
 		}
 	}
 
-	if len(textParts) == 0 {
+	if len(parts) == 0 {
 		return
 	}
 
-	content := strings.Join(textParts, " ")
-	fti.nodeContent[node.ID] = content
+	fti.nodeContent[node.ID] = parts
+	content := joinParts(parts, nil)
 
 	// Tokenize and index. termSet is the per-node reverse posting —
 	// saved at the end so UpdateNode / RemoveNode can iterate only

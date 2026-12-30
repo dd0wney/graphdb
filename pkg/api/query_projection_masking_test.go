@@ -89,14 +89,14 @@ func maskedQueryWith(t *testing.T, s *Server, token, query string, parameters ma
 	return body, resp.Rows
 }
 
-// leakedForms returns the forms in which a stored text can reach a response:
+// leakedForms returns the forms in which the two secrets can reach a response:
 // clear, in base64, and as the decimal bytes that fmt prints for a node.
-func leakedForms(secret string) []string {
-	return []string{
-		secret,
-		base64.StdEncoding.EncodeToString([]byte(secret)),
-		strings.Trim(fmt.Sprintf("%d", []byte(secret)), "[]"),
+func leakedForms() []string {
+	forms := []string{secretSSN, fmt.Sprint(secretSalary)}
+	for _, stored := range [][]byte{[]byte(secretSSN), storage.IntValue(secretSalary).Data} {
+		forms = append(forms, base64.StdEncoding.EncodeToString(stored), strings.Trim(fmt.Sprintf("%d", stored), "[]"))
 	}
+	return forms
 }
 
 // A masked value must not reach the response, whichever expression reads it.
@@ -169,7 +169,7 @@ func TestMasking_Query_NoProjectionShowsAMaskedValue(t *testing.T) {
 	for _, query := range queries {
 		t.Run(query, func(t *testing.T) {
 			body, _ := maskedQuery(t, server, token, query)
-			for _, form := range append(leakedForms(secretSSN), fmt.Sprint(secretSalary)) {
+			for _, form := range leakedForms() {
 				if strings.Contains(body, form) {
 					t.Fatalf("the response contains a masked value as %q: %s", form, body)
 				}

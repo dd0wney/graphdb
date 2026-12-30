@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dd0wney/graphdb/pkg/masking"
 	"github.com/dd0wney/graphdb/pkg/search"
 	"github.com/dd0wney/graphdb/pkg/storage"
 )
@@ -81,6 +82,11 @@ type Options struct {
 	// at least one of these labels. Expansion is unrestricted (the
 	// graph signal is the point; labels apply at seed-time only).
 	Labels []string
+
+	// Policy and Masker mask the content of the chunks. A nil Policy masks
+	// nothing. The ranking uses the stored text either way.
+	Policy *masking.Policy
+	Masker *masking.Masker
 }
 
 // applyDefaults fills in zero/negative fields with package defaults.
@@ -283,7 +289,7 @@ func (r *Retriever) Retrieve(ctx context.Context, query, tenantID string, opts O
 		if err != nil {
 			continue
 		}
-		content := chunkContent(node, fts)
+		content := chunkContent(node, fts, opts)
 		if content == "" {
 			continue
 		}
@@ -344,9 +350,12 @@ func filterSeedsByLabel(graph *storage.GraphStorage, tenantID string, seeds []se
 //
 // Returns "" if no useful content is available — the caller drops
 // the chunk.
-func chunkContent(node *storage.Node, fts *search.FullTextIndex) string {
+//
+// The masking policy of opts applies to both texts.
+func chunkContent(node *storage.Node, fts *search.FullTextIndex, opts Options) string {
 	if fts != nil {
-		if content, ok := fts.NodeContent(node.ID); ok && content != "" {
+		mask := func(property, text string) string { return opts.Policy.ApplyText(property, text, opts.Masker) }
+		if content, ok := fts.MaskedNodeContent(node.ID, mask); ok && content != "" {
 			return content
 		}
 	}
@@ -356,7 +365,7 @@ func chunkContent(node *storage.Node, fts *search.FullTextIndex) string {
 		return ""
 	}
 	flat := make(map[string]any, len(node.Properties))
-	for k, v := range node.Properties {
+	for k, v := range opts.Policy.ApplyToStorageValues(node.Properties, opts.Masker) {
 		// Best-effort string rendering. AsString fails for non-string
 		// types; fall through to a generic "%v"-equivalent.
 		if s, err := v.AsString(); err == nil {

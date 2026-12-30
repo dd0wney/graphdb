@@ -160,6 +160,7 @@ func (s *Server) handleHybridSearch(w http.ResponseWriter, r *http.Request) {
 	// Build response. Per-tenant FTS index is needed here only for
 	// snippet extraction (NodeContent is FTS-side state).
 	fts := s.searchIndexes.Get(tenantID)
+	mask := s.textMask(r.Context())
 	results := make([]HybridSearchResultItem, 0, len(hits))
 	for _, h := range hits {
 		item := HybridSearchResultItem{
@@ -169,7 +170,7 @@ func (s *Server) handleHybridSearch(w http.ResponseWriter, r *http.Request) {
 			LSARank: h.LSARank,
 		}
 		if req.IncludeContent {
-			if content, ok := fts.NodeContent(h.NodeID); ok {
+			if content, ok := fts.MaskedNodeContent(h.NodeID, mask); ok {
 				item.Snippet = truncateRunes(content, searchSnippetRunes)
 			}
 		}

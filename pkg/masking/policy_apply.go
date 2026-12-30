@@ -55,6 +55,12 @@ func (p *Policy) ApplyValue(name string, value any, masker *Masker) any {
 	return p.applyValue(name, value, masker)
 }
 
+// ApplyText masks the text of the property called name. A nil policy or masker
+// returns the text unchanged.
+func (p *Policy) ApplyText(name, text string, masker *Masker) string {
+	return anyToString(p.ApplyValue(name, text, masker))
+}
+
 // Masks reports whether the policy masks a text value of the property called
 // name.
 func (p *Policy) Masks(name string, masker *Masker) bool {

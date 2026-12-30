@@ -105,7 +105,7 @@ func generateSchemaWithLimitsForLabels(gs *storage.GraphStorage, config *LimitCo
 	}
 
 	// Create edge type
-	edgeType := createEdgeType()
+	edgeType := createEdgeType(deps)
 
 	// Create query fields
 	queryFields := graphql.Fields{

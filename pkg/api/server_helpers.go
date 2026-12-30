@@ -72,6 +72,16 @@ func (s *Server) applyMaskingPolicy(ctx context.Context, props map[string]any) m
 	return policy.Apply(props, s.masker)
 }
 
+// textMask returns the mask for text of the search index, or nil when the tenant
+// in ctx has no policy.
+func (s *Server) textMask(ctx context.Context) func(property, text string) string {
+	policy := s.tenantMaskingPolicy(ctx)
+	if policy == nil {
+		return nil
+	}
+	return func(property, text string) string { return policy.ApplyText(property, text, s.masker) }
+}
+
 // tenantMaskingPolicy returns the masking policy of the tenant in ctx, or nil
 // when nothing is to be masked: no tenant, no policy, or no masker.
 func (s *Server) tenantMaskingPolicy(ctx context.Context) *masking.Policy {

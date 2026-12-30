@@ -149,7 +149,13 @@ F3 PR-3a and PR-3b extended masking to both:
 - **GraphQL read paths** — the same `Policy.Apply` runs at the
   GraphQL response-shaping resolvers
   (`pkg/graphql/masking_hook.go`).
-
+  That includes the `properties` of a relationship, also in the answer of
+  `createEdge` and `updateEdge`.
+- **Text of the search index** — the `snippet` of `/search` and
+  `/hybrid-search`, and the `page_content` of `/v1/retrieve`, are text of the
+  indexed properties and not of a node. The index keeps the property name of
+  each part, and the policy applies to each part before the text is cut to
+  length. A search still finds a node by the stored text (section 4.3).
 - **`POST /query` projections** — a query can take a value out of its node.
   `query.ColumnExposures` reads the query text and names the properties
   behind each result column, and `pkg/api/query_result_masking.go` applies
@@ -181,6 +187,12 @@ F3 PR-3a and PR-3b extended masking to both:
     `CREATE` or `MERGE`, and read it there, also in the same query.
 
   To keep a value from a user, do not give that user `POST /query`.
+
+- **Not covered: the scores of a search.** The `score` and `distance` of
+  `/vector-search` are calculated from the stored vector, also when the policy
+  masks that property. A user who can choose the search vector can calculate
+  the stored one from enough scores. A user who can search the text index can
+  test whether a word is in a masked property.
 
 Both surfaces use the same `pkg/masking.Policy` and `pkg/masking.Masker`,
 so adding a new strategy to one path automatically picks it up in the

@@ -10,8 +10,9 @@ import (
 	"github.com/dd0wney/graphdb/pkg/tenant"
 )
 
-// createEdgeType creates a GraphQL type for edges
-func createEdgeType() *graphql.Object {
+// createEdgeType creates a GraphQL type for edges. deps is the masking hookup;
+// nil disables masking on the "properties" resolver.
+func createEdgeType(deps *MaskingDeps) *graphql.Object {
 	return graphql.NewObject(graphql.ObjectConfig{
 		Name: "Edge",
 		Fields: graphql.Fields{
@@ -64,7 +65,8 @@ func createEdgeType() *graphql.Object {
 				Type: graphql.String,
 				Resolve: func(p graphql.ResolveParams) (any, error) {
 					if edge, ok := p.Source.(*storage.Edge); ok {
-						b, err := json.Marshal(storage.PropertiesToJSON(edge.Properties))
+						maskedProps := applyMaskingPolicyForGraphQL(p.Context, deps, edge.Properties)
+						b, err := json.Marshal(storage.PropertiesToJSON(maskedProps))
 						if err != nil {
 							return nil, fmt.Errorf("marshal edge properties: %w", err)
 						}

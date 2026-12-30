@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -136,7 +135,7 @@ func TestMasking_Query_RandomQueriesShowNoMaskedValue(t *testing.T) {
 		"ssn": masking.StrategyRedact, "salary": masking.StrategyRedact,
 	}})
 	handler := server.requireAuth(server.withTenant(http.HandlerFunc(server.handleQuery)))
-	secrets := append(leakedForms(secretSSN), fmt.Sprint(secretSalary))
+	secrets := leakedForms()
 
 	g := &queryGenerator{Rand: rand.New(rand.NewSource(1))}
 	answered, redacted, leaks := 0, 0, 0

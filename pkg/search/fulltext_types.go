@@ -1,6 +1,7 @@
 package search
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/dd0wney/graphdb/pkg/storage"
@@ -17,8 +18,9 @@ type FullTextIndex struct {
 	// Document frequency: term -> number of documents containing it
 	docFreq map[string]int
 
-	// Node content: nodeID -> concatenated text content
-	nodeContent map[uint64]string
+	// Node content: nodeID -> the indexed text, in parts. Each part keeps the
+	// name of its property, because a masking policy goes by that name.
+	nodeContent map[uint64][]textPart
 
 	// Reverse posting: nodeID -> set of terms the node contains. Lets
 	// UpdateNode / RemoveNode touch only the terms that actually matter
@@ -31,6 +33,11 @@ type FullTextIndex struct {
 	// Configuration
 	indexedLabels []string
 	indexedProps  []string
+}
+
+type textPart struct {
+	property string
+	text     string
 }
 
 // SearchResult represents a search result with score
@@ -46,7 +53,7 @@ func NewFullTextIndex(gs *storage.GraphStorage) *FullTextIndex {
 		gs:          gs,
 		index:       make(map[string]map[uint64][]int),
 		docFreq:     make(map[string]int),
-		nodeContent: make(map[uint64]string),
+		nodeContent: make(map[uint64][]textPart),
 		nodeTerms:   make(map[uint64]map[string]struct{}),
 	}
 }
@@ -56,9 +63,31 @@ func NewFullTextIndex(gs *storage.GraphStorage) *FullTextIndex {
 // index so callers can safely read during concurrent updates. Exposed for
 // snippet generation at query time (handlers reach into the index rather
 // than hitting storage for every result).
+//
+// The text is not masked. A response to a user needs MaskedNodeContent.
 func (fti *FullTextIndex) NodeContent(id uint64) (string, bool) {
+	return fti.MaskedNodeContent(id, nil)
+}
+
+// MaskedNodeContent is NodeContent with mask applied to the text of each
+// property. A nil mask changes nothing.
+func (fti *FullTextIndex) MaskedNodeContent(id uint64, mask func(property, text string) string) (string, bool) {
 	fti.indexMu.RLock()
 	defer fti.indexMu.RUnlock()
-	content, ok := fti.nodeContent[id]
-	return content, ok
+	parts, ok := fti.nodeContent[id]
+	if !ok {
+		return "", false
+	}
+	return joinParts(parts, mask), true
+}
+
+func joinParts(parts []textPart, mask func(property, text string) string) string {
+	texts := make([]string, len(parts))
+	for i, part := range parts {
+		texts[i] = part.text
+		if mask != nil {
+			texts[i] = mask(part.property, part.text)
+		}
+	}
+	return strings.Join(texts, " ")
 }
