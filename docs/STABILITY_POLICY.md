@@ -21,6 +21,7 @@ A breaking change to any of these requires a **major** version bump.
 | **On-disk JSON snapshot** | `snapshot.json` under its `GSNP` envelope (magic + version + flags). |
 | **On-disk mmap snapshot** | `snapshot.mmap` (`GMNP`, version 4) — the server's default snapshot format since #447 (first released in v1.4.0). Encrypted stores, disk-backed edges and `GRAPHDB_STORAGE_MODE=json` use the JSON snapshot instead. |
 | **Write-ahead log** | WAL record framing and replay semantics. |
+| **Tenant document** | `tenants.json` (its `version` field) and `tenants.marker`, which hold the tenants and the masking policies. See [ADR 0004](adr/0004-tenant-document.md). |
 | **Backup archive** | The `.tar.gz` layout and `manifest.json` schema (`manifest_version`) produced by `POST /admin/backup` and consumed by `graphdb-admin backup verify`/`restore`. |
 | **CLI** | Documented `graphdb-server` flags/env vars and `graphdb-admin` subcommands and their exit codes. |
 
@@ -35,7 +36,7 @@ Additive changes (new optional fields, new endpoints, new opt-in flags) are **no
 
 ## On-disk formats
 
-Every on-disk format carries an explicit version (`GSNP` / `GMNP` / WAL / `manifest_version`). The rules:
+Every on-disk format carries an explicit version (`GSNP` / `GMNP` / WAL / `manifest_version` / the `version` of `tenants.json`). The rules:
 
 - **Never** change a format's bytes without bumping its version — the snapshot and backup files are customer-data-equivalent.
 - A given MAJOR line reads every format version it has ever written (backward read compatibility), migrating forward on write.

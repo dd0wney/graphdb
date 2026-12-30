@@ -241,21 +241,33 @@ consult your compliance team for the exact figure).
 
 ## 6. Operational considerations
 
-### 6.1. In-memory policy store (v1)
+### 6.1. Saved policies and tenants
 
-The Compliance API's masking-policy store is **in-memory** by
-default. Setting a policy via `POST /v1/compliance/masking-policy`
-persists for the lifetime of the process; **a server restart resets
-every tenant to "no policy"** until the policy is re-POSTed. This is
-explicit in the design (`docs/F3_COMPLIANCE_API_DESIGN.md` §3
-Decision 4) and acceptable for v1 because policies are
-declarative-and-idempotent (re-applying the same JSON gives the same
-state).
+The server saves the masking policies and the tenant list in `tenants.json`
+in the data directory, before it confirms a change. A restart, a crash and a
+power cut keep each confirmed change. An encrypted store encrypts the file,
+and a backup (`POST /admin/backup`) includes it.
 
-For hosted deployments where a restart is operator-invisible,
-re-apply policies as part of the startup runbook. A snapshot-persisted
-PolicyStore (Decision 4b in the design doc) is the planned
-follow-up for environments that need restart-survival.
+**The server does not start when it cannot trust the file**, because an empty
+list would show each value that a policy hides. This occurs when the file is
+damaged, too large, from an unknown version, or absent although
+`tenants.marker` shows that it existed. Restore the file from a backup. To
+start with an empty list instead, delete `tenants.marker` (after a damaged
+file, also `tenants.json`), keep clients away, and set each policy again.
+
+A change that could not be saved gets 500 or 413 and writes an audit event.
+
+Limits:
+
+- **First start after an upgrade from a version without this file.** The old
+  server kept policies in memory only. Set each policy again before clients
+  connect.
+- The file is not protection against a person who can write to the data
+  directory. Such a person can edit, replace or delete it.
+- **Erasure.** A tenant delete removes the data, the masking policy and the
+  text of the tenant record from the live store. The ID, the status and the
+  times stay. **Backups made before the delete keep the deleted data**, so
+  apply your retention period to them.
 
 ### 6.2. No-policy tenants
 

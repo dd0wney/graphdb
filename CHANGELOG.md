@@ -10,13 +10,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Read this before you upgrade
+
+**After the upgrade, set your tenants and masking policies one last time, and keep clients away until
+you have done it.** The old server kept them in memory only, so there is no old state to read. Until you
+set a policy again, the `default` tenant has no mask, as after each restart before. A tenant that has data
+and no record gets 403, and the start logs its ID.
+
 ### Added
 
-- **Storage can keep one tenant document safe.** `ReadTenantDocument` and `WriteTenantDocument` keep
-  `tenants.json` in the data directory, with a hash, encryption with the key of the store, and a safe
-  write. An empty file, `tenants.marker`, shows that the document existed, so a lost document stops the
-  read. `SetEncryption` writes the document again under the new key, and a backup includes both files.
-  The server does not use the document yet, so no behaviour changes for a client.
+- **Tenants and masking policies survive a restart, a crash and a power cut.** The server saves them in
+  `tenants.json` in the data directory before it confirms a change. An encrypted store encrypts the file,
+  a key change writes it again, and a backup includes it. See
+  [`docs/adr/0004-tenant-document.md`](docs/adr/0004-tenant-document.md).
+  - The server does not start, and exits with a non-zero code, when it cannot trust the file. Examples:
+    the file is damaged, it has an unknown version or masking strategy, or it is absent although
+    `tenants.marker` shows that it existed.
+  - For a program that uses graphdb as a library: `ReadTenantDocument` and `WriteTenantDocument` keep the
+    file, and `tenant.Registry` replaces `tenant.TenantStore` and `masking.PolicyStore`.
+- **Audit events** for a save that failed or whose result is not known, a delete that is not complete, a
+  masking policy that a delete removed, and a start with a new empty tenant list.
+
+### Changed
+
+- **A change of a tenant or a policy can fail.** The answer is 500 with "The change was not saved." or
+  "The result is not known. Send the request again.", and 413 when the tenant list and the policies would
+  go above 16 MiB.
+- **A tenant delete suspends the tenant first.** It then deletes the data, and removes the masking policy
+  last. If a step after the suspend fails, the answer is 500 with "The delete is not complete. Send the
+  request again.", and the tenant stays suspended with its policy.
+- **A deleted tenant keeps its ID, status and times only.** A `GET` shows an empty name.
+- **`TENANT_ENABLED=false` no longer opens a suspended or deleted tenant.** Such a tenant gets 403. A
+  tenant with no record is accepted, as before.
+- An older server ignores `tenants.json`. After a downgrade and a new upgrade, the file has the state from
+  before the downgrade, so a tenant that was deleted in between is active again, without its data.
 
 ### Fixed
 
@@ -90,10 +117,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A deleted tenant could become active again.** `PUT /api/v1/tenants/{id}` and `POST .../suspend`
   accepted a deleted tenant, and an `activate` after a `suspend` then succeeded. A delete is now final:
   `PUT`, `suspend` and `activate` on a deleted tenant answer 409 (before: 200, or 400 for `activate`). A
-  second `DELETE` still answers 200. In the Go library, `TenantStore.Update`, `Suspend` and `Activate`
+  second `DELETE` still answers 200. In the Go library, `Update`, `Suspend` and `Activate` of the tenant registry
   return `ErrTenantDeleted`, and `Update` with an empty `Status` keeps the stored status.
 - **`PUT /api/v1/tenants/{id}` raced with every request that read the tenant.** It wrote to the stored
-  record in place. Each change now stores a new record, so a pointer from `TenantStore.Get` or `List`
+  record in place. Each change now stores a new record, so a tenant record that a Go caller holds
   does not change after the call.
 - **An administrator could not reactivate the `default` tenant.** After a suspend, every request of an
   administrator without another tenant answered 403, `activate` too. On `/api/v1/tenants/{id}` and the two
