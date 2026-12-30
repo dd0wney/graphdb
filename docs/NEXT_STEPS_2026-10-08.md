@@ -69,7 +69,7 @@ or spec before code; **S** a spike.
 3. `v1.4-traverse-truncation-header-alias` — a Ulysses ask. The other ask,
    ~~`v1.4-query-sanitizer-skip-literals`~~, is ✅ **DONE 2026-12-30** (white space #800 in v1.16.0,
    refused patterns inside a literal #808). The filter still refuses a correct query with such a pattern
-   outside a literal, for example `MATCH (file:File)`: that needs the user's decision and has no task.
+   outside a literal, for example `MATCH (file:File)`: `v1.4-query-filter-refuses-correct-queries`.
 3a. ~~`v1.4-cypher-anonymous-start-node-no-rows`~~ ✅ **DONE 2026-12-30 (#807)** — a path whose first
    node has no variable matched nothing, and a `MERGE` of one wrote a duplicate on every run. Breaking,
    not released yet.
@@ -141,6 +141,8 @@ or spec before code; **S** a spike.
    record above 64 MiB that replay refuses, and a crash then lost it and every later write. Such a
    write is now refused (`storage.ErrRecordTooLarge`, 413). The HTML escaping of REST text is a
    separate, open decision: `v1.4-rest-property-encoding-rule`.
+12. `v1.4-server-log-holds-stored-value` — the error of a failed `CALL algo.*` query prints its argument,
+   so a stored value can reach the server log. The HTTP answer does not have it.
 
 ### Track W — WAL throughput and memory
 

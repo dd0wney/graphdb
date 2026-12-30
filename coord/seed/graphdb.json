@@ -1167,6 +1167,18 @@
       "track": "v1.4",
       "status": "pending",
       "title": "fix(api): the input filter (pkg/api/middleware/input_validation.go) answers 400 to a question that holds a path such as dot-dot-slash on /v1/retrieve, /hybrid-search and /search. /nodes, /edges and /algorithms are excluded already for that reason. Check first what the filter protects on each route: these bodies are search text and reach no file path. Related: v1.4-query-sanitizer-skip-literals. Acceptance: each excluded route has a test that such text is only searched for, and the filter stays on every other route"
+    },
+    {
+      "id": "v1.4-query-filter-refuses-correct-queries",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "fix(query): POST /query refuses correct Cypher outside a string literal, because SanitizeQuery (pkg/query/sanitizer.go) looks for web-page patterns: MATCH (file:File), MATCH (data:Dataset) and n.onload answer 400. The patterns protect an HTML page, and /query makes none. Recommended: remove dangerousPatterns, keep the null-byte and length checks. The control of consumer contract CC17 pins the refusal, so it needs a new control; tell the Ulysses session first. Related: v1.4-query-sanitizer-skip-literals (#800, #808). Acceptance: the three queries run through POST /query, and a null byte is still refused"
+    },
+    {
+      "id": "v1.4-server-log-holds-stored-value",
+      "track": "v1.4",
+      "status": "pending",
+      "title": "fix(query,api): a failed CALL algo.* query writes a stored value to the server log. The argument errors in pkg/query/procedures.go print the argument (%q, %v), and sanitizeError (pkg/api/handler_helper.go) logs the full error, so CALL algo.kHop(1, 1, p.ssn) logs the ssn of a node, also when a masking policy masks it. The HTTP answer does not have it. Reproduced on main 388d3b4. toInteger, toFloat and range do not log their argument. Acceptance: each such error names the argument and its type but not a value that came from a property, with a test that reads the log"
     }
   ],
   "deps": [
