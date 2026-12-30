@@ -16,7 +16,7 @@ func GenerateSchemaWithCursors(gs *storage.GraphStorage) (graphql.Schema, error)
 
 	// Create shared types
 	pageInfoType := createPageInfoType()
-	edgeType := createEdgeType()
+	edgeType := createEdgeType(nil)
 
 	// Create GraphQL types for each node label with edge traversal
 	nodeTypes := make(map[string]*graphql.Object)

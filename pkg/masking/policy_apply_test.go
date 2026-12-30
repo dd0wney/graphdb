@@ -129,3 +129,51 @@ func TestPolicy_Apply_HashIsDeterministic(t *testing.T) {
 		t.Errorf("Hash should change value; got unchanged %q", first["email"])
 	}
 }
+
+func TestPolicy_Masks(t *testing.T) {
+	masker := NewMasker(nil)
+	explicit := &Policy{Properties: map[string]MaskingStrategy{"note": StrategyFull, "email": StrategyNone}}
+	auto := &Policy{AutoDetect: true, Properties: map[string]MaskingStrategy{"email": StrategyNone}}
+	tests := []struct {
+		name     string
+		policy   *Policy
+		property string
+		want     bool
+		wantAny  bool
+	}{
+		{"no policy", nil, "note", false, false},
+		{"empty policy", &Policy{}, "note", false, false},
+		{"only the strategy none", &Policy{Properties: map[string]MaskingStrategy{"note": StrategyNone}}, "note", false, false},
+		{"named property", explicit, "note", true, true},
+		{"named with the strategy none", explicit, "email", false, true},
+		{"not named", explicit, "ssn", false, true},
+		{"detected by name", auto, "ssn", true, true},
+		{"the explicit strategy wins over detection", auto, "email", false, true},
+		{"not detected", auto, "note", false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.policy.Masks(tt.property, masker); got != tt.want {
+				t.Errorf("Masks(%q) = %v, want %v", tt.property, got, tt.want)
+			}
+			if got := tt.policy.MasksAny(); got != tt.wantAny {
+				t.Errorf("MasksAny() = %v, want %v", got, tt.wantAny)
+			}
+		})
+	}
+}
+
+func TestPolicy_ApplyValueEqualsApply(t *testing.T) {
+	masker := NewMasker(nil)
+	policy := &Policy{AutoDetect: true, Properties: map[string]MaskingStrategy{"note": StrategyPartial, "code": StrategyHash}}
+	props := map[string]any{"note": "a longer text", "code": int64(42), "ssn": "123-45-6789", "name": "Aoife"}
+	for name, want := range policy.Apply(props, masker) {
+		if got := policy.ApplyValue(name, props[name], masker); got != want {
+			t.Errorf("ApplyValue(%q) = %v, want %v", name, got, want)
+		}
+	}
+	var none *Policy
+	if got := none.ApplyValue("note", "text", masker); got != "text" {
+		t.Errorf("no policy: got %v, want the value unchanged", got)
+	}
+}

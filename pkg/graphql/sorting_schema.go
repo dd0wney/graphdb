@@ -16,7 +16,7 @@ func GenerateSchemaWithSorting(gs *storage.GraphStorage) (graphql.Schema, error)
 
 	// Create shared types
 	pageInfoType := createPageInfoType()
-	edgeType := createEdgeType()
+	edgeType := createEdgeType(nil)
 	orderByInputType := createOrderByInputType()
 
 	// Create GraphQL types for each node label with edge traversal

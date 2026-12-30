@@ -39,20 +39,10 @@ func (m *Masker) maskHash(value string) string {
 	return hex.EncodeToString(hash[:8]) // First 8 bytes for brevity
 }
 
+// maskTokenize gives one value of one field type the same token each time.
 func (m *Masker) maskTokenize(value string, fieldType FieldType) string {
-	// Generate consistent token for same value
-	key := fmt.Sprintf("%s:%s", fieldType, value)
-
-	if token, exists := m.tokens[key]; exists {
-		return token
-	}
-
-	// Generate new token
 	hash := sha256.Sum256([]byte(value))
-	token := fmt.Sprintf("TOK_%s_%s", fieldType, hex.EncodeToString(hash[:4]))
-	m.tokens[key] = token
-
-	return token
+	return fmt.Sprintf("TOK_%s_%s", fieldType, hex.EncodeToString(hash[:4]))
 }
 
 func (m *Masker) detectFieldType(fieldName string) FieldType {

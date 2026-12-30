@@ -113,6 +113,8 @@ func (s *Server) handleRetrieve(w http.ResponseWriter, r *http.Request) {
 		MaxTokens: req.MaxTokens,
 		MaxHops:   req.MaxHops,
 		Labels:    req.Labels,
+		Policy:    s.tenantMaskingPolicy(r.Context()),
+		Masker:    s.masker,
 	}
 	if req.Alpha != nil {
 		opts.Alpha = *req.Alpha

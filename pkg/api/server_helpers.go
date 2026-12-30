@@ -65,23 +65,40 @@ func (s *Server) edgeToResponse(ctx context.Context, edge *storage.Edge) *EdgeRe
 // fail-closed on masking errors — better to ship unmasked output
 // and surface the gap via audit logs than to break customer reads.
 func (s *Server) applyMaskingPolicy(ctx context.Context, props map[string]any) map[string]any {
-	if s == nil || s.maskingPolicyStore == nil || s.masker == nil || ctx == nil {
-		return props
-	}
-	tenantID, ok := tenant.FromContext(ctx)
-	if !ok || tenantID == "" {
-		return props
-	}
-	policy, err := s.maskingPolicyStore.Get(tenantID)
-	if err != nil {
-		if errors.Is(err, masking.ErrPolicyNotFound) {
-			return props
-		}
-		// Other errors are unexpected from an in-memory store; pass
-		// through rather than fail the response.
+	policy := s.tenantMaskingPolicy(ctx)
+	if policy == nil {
 		return props
 	}
 	return policy.Apply(props, s.masker)
+}
+
+// textMask returns the mask for text of the search index, or nil when the tenant
+// in ctx has no policy.
+func (s *Server) textMask(ctx context.Context) func(property, text string) string {
+	policy := s.tenantMaskingPolicy(ctx)
+	if policy == nil {
+		return nil
+	}
+	return func(property, text string) string { return policy.ApplyText(property, text, s.masker) }
+}
+
+// tenantMaskingPolicy returns the masking policy of the tenant in ctx, or nil
+// when nothing is to be masked: no tenant, no policy, or no masker.
+func (s *Server) tenantMaskingPolicy(ctx context.Context) *masking.Policy {
+	if s == nil || s.maskingPolicyStore == nil || s.masker == nil || ctx == nil {
+		return nil
+	}
+	tenantID, ok := tenant.FromContext(ctx)
+	if !ok || tenantID == "" {
+		return nil
+	}
+	policy, err := s.maskingPolicyStore.Get(tenantID)
+	if err != nil {
+		// ErrPolicyNotFound is the common case. Another error is unexpected
+		// from an in-memory store; pass through rather than fail the response.
+		return nil
+	}
+	return policy
 }
 
 // convertToValue is the thin method wrapper around
