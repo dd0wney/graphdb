@@ -439,7 +439,7 @@ func (f *crashFile) Write(p []byte) (int, error) {
 	if f.appends {
 		whence = io.SeekEnd
 	}
-	off, err := f.File.Seek(0, whence)
+	off, err := f.Seek(0, whence)
 	if err != nil {
 		return 0, err
 	}
