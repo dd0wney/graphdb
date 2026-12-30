@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/dd0wney/graphdb/pkg/storage"
@@ -73,16 +74,26 @@ func TestUlysses_QueryParametersBindVerbatim(t *testing.T) {
 	}
 }
 
-// Control for CC17: the same value INLINED in the query text is refused. Without
-// this, CC17 would also pass on a server whose sanitizer accepted everything,
-// and it would not show that binding is what protects the value.
+// Control for CC17: a value with a quote, INLINED in the query text, leaves its
+// literal, and the sanitizer refuses the <script that is then query text. Bound,
+// the value is stored. Without this,
+// CC17 would also pass on a server whose sanitizer accepted everything, and it
+// would not show that binding is what protects the value. (Until the sanitizer
+// stopped reading literals, 'file:' in a literal was the control.)
 // CONSUMER CONTRACT: CC17-query-parameters-bind — ulysses (this PR)
 func TestUlysses_InlinedValueMeetsTheSanitizer(t *testing.T) {
 	server, cleanup := setupTestServer(t)
 	defer cleanup()
-	rr := ulyssesQuery(t, server, "CREATE (n:UlyssesProbe {value: 'profile: file:x'})", nil)
-	if rr.Code == http.StatusOK {
-		t.Fatalf("an inlined 'file:' literal was accepted (%d); CC17's premise no longer holds", rr.Code)
+	const value = "it's <script>"
+
+	rr := ulyssesQuery(t, server, "CREATE (n:UlyssesProbe {value: '"+value+"'})", nil)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "forbidden pattern") {
+		t.Fatalf("inlined: %d %s, want 400 with 'forbidden pattern'; CC17's premise no longer holds", rr.Code, rr.Body.String())
+	}
+
+	rr = ulyssesQuery(t, server, "CREATE (n:UlyssesProbe {value: $v})", map[string]any{"v": value})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("bound: %d %s, want 200", rr.Code, rr.Body.String())
 	}
 }
 

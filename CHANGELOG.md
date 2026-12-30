@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `MATCH` did nothing, and now runs for each row. A `MERGE` that finds its path now applies
     `ON MATCH SET` and not `ON CREATE SET`, and gives one row for each path it finds, so a clause after
     it can run more than one time.
+- **`POST /query` refused correct text inside a string literal.** A literal with `file:`, `data:`,
+  `javascript:`, `onload`, `<script` or a similar text got a 400 answer (`query contains forbidden
+  pattern`), so `CREATE (:Note {body: 'see file: a.txt'})` failed. The same text as a parameter was
+  always accepted, so the refusal protected nothing. The filter no longer reads the content of a literal.
+  It still refuses these patterns outside a literal, and a null byte everywhere. **A client that shows
+  stored text in a web page must escape it**, as before.
 
 ## [1.16.0] - 2026-12-24
 

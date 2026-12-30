@@ -35,6 +35,31 @@ func TestQuery_LiteralKeepsWhitespace(t *testing.T) {
 	}
 }
 
+// The filter refused text such as "file:" in a literal with 400, and accepted the
+// same text as a parameter.
+func TestQuery_LiteralWithFilteredTextIsStored(t *testing.T) {
+	server, cleanup := setupTestServer(t)
+	defer cleanup()
+	const text = `see file:  a.txt, data: x and <script>eval(1)</script>`
+
+	if rr := postQuery(t, server, "CREATE (:Note {body: '"+text+"'})"); rr.Code != http.StatusOK {
+		t.Fatalf("status %d body=%s", rr.Code, rr.Body.String())
+	}
+
+	nodes, err := server.graph.GetNodesByLabelForTenant(tenant.DefaultTenantID, "Note")
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("nodes = %v, err = %v, want one", nodes, err)
+	}
+	if got, _ := nodes[0].Properties["body"].AsString(); got != text {
+		t.Errorf("stored %q, want %q", got, text)
+	}
+	// The executor refuses eval() too, so the status alone proves nothing.
+	if rr := postQuery(t, server, "MATCH (n:Note) RETURN eval('x') AS r"); rr.Code != http.StatusBadRequest ||
+		!strings.Contains(rr.Body.String(), "forbidden pattern") {
+		t.Errorf("a filtered pattern outside a literal: status %d body=%s, want 400 from the filter", rr.Code, rr.Body.String())
+	}
+}
+
 // The newline that ends a // comment became a space, so the comment took the
 // rest of the query: a LIMIT or a WHERE after it had no effect and no error.
 func TestQuery_CommentEndsAtItsLine(t *testing.T) {
