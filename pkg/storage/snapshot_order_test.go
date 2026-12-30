@@ -11,6 +11,7 @@ import (
 
 	"github.com/dd0wney/graphdb/pkg/encryption"
 	"github.com/dd0wney/graphdb/pkg/vfs"
+	"github.com/dd0wney/graphdb/pkg/vfs/vfstest"
 )
 
 // pausedSnapshot stops a snapshot after it captured the state and before it
@@ -50,6 +51,26 @@ func (e *pausingEngine) Encrypt(plain []byte) ([]byte, error) {
 	return e.EncryptDecrypter.Encrypt(plain)
 }
 
+// openPausing opens a store whose next snapshot fires pause.
+func openPausing(t *testing.T, format string, base vfs.FileSystem, pause *pausedSnapshot) (*GraphStorage, StorageConfig) {
+	t.Helper()
+	cfg := DefaultStorageConfig(t.TempDir())
+	cfg.UseMmapSnapshot = format == "mmap"
+	cfg.FS = &pausingFS{FileSystem: base, pause: pause}
+	if !cfg.UseMmapSnapshot {
+		engine, err := encryption.NewEngine(make([]byte, 32))
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		cfg.EncryptionEngine = &pausingEngine{EncryptDecrypter: engine, pause: pause}
+	}
+	gs, err := NewGraphStorageWithConfig(cfg)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	return gs, cfg
+}
+
 // A snapshot that captured the state first must not be the file that is
 // published last. CompactWAL and Close cut the WAL on the strength of their own
 // snapshot, so an older file in its place loses each write in between.
@@ -61,21 +82,7 @@ func TestSnapshot_NeverReplacesANewerOne(t *testing.T) {
 		} {
 			t.Run(format+"/"+name, func(t *testing.T) {
 				pause := &pausedSnapshot{}
-				cfg := DefaultStorageConfig(t.TempDir())
-				cfg.UseMmapSnapshot = format == "mmap"
-				if cfg.UseMmapSnapshot {
-					cfg.FS = &pausingFS{FileSystem: vfs.OS(), pause: pause}
-				} else {
-					engine, err := encryption.NewEngine(make([]byte, 32))
-					if err != nil {
-						t.Fatalf("NewEngine: %v", err)
-					}
-					cfg.EncryptionEngine = &pausingEngine{EncryptDecrypter: engine, pause: pause}
-				}
-				gs, err := NewGraphStorageWithConfig(cfg)
-				if err != nil {
-					t.Fatalf("open: %v", err)
-				}
+				gs, cfg := openPausing(t, format, vfs.OS(), pause)
 				create := func(name string) uint64 {
 					n, err := gs.CreateNode([]string{"P"}, map[string]Value{"name": StringValue(name)})
 					if err != nil {
@@ -118,6 +125,43 @@ func TestSnapshot_NeverReplacesANewerOne(t *testing.T) {
 				_ = gs.Close() // an error is right when the overtaking call was Close
 			})
 		}
+	}
+}
+
+// Snapshot empties a WAL that a failed fsync poisoned. When the fsync fails after
+// the capture, the WAL can hold a confirmed write that the snapshot lacks.
+func TestSnapshot_KeepsAWriteFromBeforeThePoison(t *testing.T) {
+	for _, format := range []string{"mmap", "json"} {
+		t.Run(format, func(t *testing.T) {
+			faults := vfstest.NewFaults(vfs.OS(), "poison")
+			pause := &pausedSnapshot{}
+			gs, cfg := openPausing(t, format, faults, pause)
+			defer func() { _ = gs.Close() }()
+			if _, err := gs.CreateNode([]string{"P"}, nil); err != nil {
+				t.Fatalf("CreateNode: %v", err)
+			}
+			var late uint64
+			pause.hook = func() {
+				n, err := gs.CreateNode([]string{"P"}, nil)
+				if err != nil {
+					t.Fatalf("CreateNode: %v", err)
+				}
+				late = n.ID
+				faults.FailSync(vfstest.Once)
+				if _, err := gs.CreateNode([]string{"P"}, nil); !errors.Is(err, ErrWALWriteFailed) {
+					t.Fatalf("CreateNode with a failed fsync returned %v, want ErrWALWriteFailed", err)
+				}
+			}
+			if err := gs.Snapshot(); err != nil {
+				t.Fatalf("Snapshot: %v", err)
+			}
+			if late == 0 {
+				t.Fatal("the snapshot was never paused, so the test proved nothing")
+			}
+			if _, err := openCopyOf(t, cfg).GetNode(late); err != nil {
+				t.Errorf("a confirmed node is gone after the reopen: %v", err)
+			}
+		})
 	}
 }
 

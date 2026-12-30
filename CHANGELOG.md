@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     process then stopped before the next snapshot. A backup that still wrote its snapshot during a normal
     shutdown could cause it too.
   - Snapshots are now published in the order in which they captured the state.
+  - A snapshot also emptied the WAL when an fsync of the WAL failed after the capture. A write from just
+    before the failure could be lost. The store now writes a second snapshot first.
 - **`Snapshot()` or `CompactWAL()` on a closed store could empty the store.** With the default mmap format
   the call replaced the snapshot with one that held almost nothing. Both now return `ErrStorageClosed`.
   Only a program that uses graphdb as a library could reach this.

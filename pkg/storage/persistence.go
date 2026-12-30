@@ -23,25 +23,29 @@ type PropertyIndexSnapshot struct {
 
 // Snapshot saves the current state to disk
 func (gs *GraphStorage) Snapshot() error {
+	poisoned := gs.activeWALPoisoned() != nil
 	if _, err := gs.snapshotWithBoundary(false); err != nil {
 		return err
 	}
+	if gs.activeWALPoisoned() == nil {
+		return nil
+	}
 	// A poisoned WAL refuses every append until the process restarts (see
-	// wal.ErrWALPoisoned), so from the moment it poisoned it can hold only
-	// entries with LSN at or below the poison LSN — every one of them
-	// already applied to memory, and so captured by the snapshot just
-	// written, before the poison took hold. Truncating it here can never
-	// drop a write the snapshot lacks.
-	//
-	// Without this, a periodic Snapshot (unlike Close, which already
+	// wal.ErrWALPoisoned), so it holds only entries that were applied to memory
+	// before the poison took hold. A snapshot captured after that has them all,
+	// and the truncate below drops nothing. One captured before it can lack a
+	// confirmed write, so take a second one.
+	if !poisoned {
+		if _, err := gs.snapshotWithBoundary(false); err != nil {
+			return err
+		}
+	}
+	// Without the truncate, a periodic Snapshot (unlike Close, which already
 	// truncates) leaves the WAL boundary this snapshot just recorded ahead
 	// of a WAL file a crash can leave short — the poisoned WAL's own sync
 	// failure is direct evidence that its unflushed-or-unconfirmed tail is
 	// not reliably on disk — and the next open then refuses with
 	// ErrWALBehindSnapshot (graphdb:v1.4-boundary-lsn-downgrade-guard).
-	if gs.activeWALPoisoned() == nil {
-		return nil
-	}
 	return gs.truncateActiveWAL()
 }
 
