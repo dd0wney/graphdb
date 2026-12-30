@@ -155,11 +155,14 @@ F3 PR-3a and PR-3b extended masking to both:
   behind each result column, and `pkg/api/query_result_masking.go` applies
   the policy to the finished rows:
   - A property, also under an alias, through `WITH` or `UNWIND`, inside
-    `COLLECT`, or as `MIN`, `MAX`, `SUM` or `AVG`, gets the strategy of that
-    property. The map of `properties(n)` gets it for each key.
+    `COLLECT`, or as `MIN` or `MAX`, gets the strategy of that property. The
+    map of `properties(n)` gets it for each key.
   - A value calculated from a masked property, for example
-    `substring(p.ssn, 0, 4)` or `p.salary + 1`, becomes `[REDACTED]`, whatever
-    the strategy is. A partial mask on a part of a value would show it.
+    `substring(p.ssn, 0, 4)`, `p.salary + 1`, `SUM(p.salary)` or
+    `AVG(p.salary)`, becomes `[REDACTED]`, whatever the strategy is. A partial
+    mask on a part or on a multiple of a value would show it.
+  - `n.similarity_score` of a vector search is calculated from the vector, so
+    it becomes `[REDACTED]` when the policy masks that vector property.
   - `COUNT`, `id`, `type`, `labels`, `keys`, `IS NULL` and the `size` of a
     `COLLECT` show no value and do not change.
   - A column that the check does not know becomes `[REDACTED]`. That includes

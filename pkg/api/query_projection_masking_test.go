@@ -13,6 +13,7 @@ import (
 	"github.com/dd0wney/graphdb/pkg/auth"
 	"github.com/dd0wney/graphdb/pkg/masking"
 	"github.com/dd0wney/graphdb/pkg/storage"
+	"github.com/dd0wney/graphdb/pkg/vector"
 )
 
 const (
@@ -60,7 +61,12 @@ func setMaskingPolicy(t *testing.T, s *Server, token string, policy maskingPolic
 // maskedQuery runs a query as tenant-a and returns the body and its rows.
 func maskedQuery(t *testing.T, s *Server, token, query string) (string, []map[string]any) {
 	t.Helper()
-	reqBody, err := json.Marshal(QueryRequest{Query: query})
+	return maskedQueryWith(t, s, token, query, nil)
+}
+
+func maskedQueryWith(t *testing.T, s *Server, token, query string, parameters map[string]any) (string, []map[string]any) {
+	t.Helper()
+	reqBody, err := json.Marshal(QueryRequest{Query: query, Parameters: parameters})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -143,6 +149,19 @@ func TestMasking_Query_NoProjectionShowsAMaskedValue(t *testing.T) {
 		"MATCH (p:Person) CALL algo.shortestPath(p.salary, p.salary) RETURN path",
 		"MATCH (p:Person) CALL algo.shortestPath(p.salary, p.salary) YIELD path RETURN path",
 		"MATCH (p:Person) CALL algo.shortestPath(p.salary, p.salary) YIELD path UNWIND path AS v RETURN v",
+		// A CALL without RETURN shows its columns as the last clause left them.
+		"MATCH (p:Person) CALL algo.kHop(1, 1) YIELD totalReachable UNWIND p.ssn AS totalReachable",
+		"MATCH (p:Person) CALL algo.kHop(1, 1) UNWIND p.ssn AS totalReachable",
+		"MATCH (p:Person) CALL algo.kHop(1, 1) YIELD totalReachable, byHop UNWIND p.salary AS byHop",
+		"MATCH (p:Person) CALL algo.kHop(1, 1) YIELD totalReachable UNWIND properties(p) AS totalReachable",
+		"MATCH (p:Person) WITH p.ssn AS s CALL algo.kHop(1, 1) YIELD totalReachable UNWIND s AS totalReachable",
+		"MATCH (p:Person) CALL algo.kHop(1, 1) YIELD totalReachable UNWIND p.ssn AS totalReachable UNION ALL RETURN 1 AS y",
+		"RETURN 1 AS y UNION ALL MATCH (p:Person) CALL algo.kHop(1, 1) YIELD totalReachable UNWIND p.ssn AS totalReachable",
+		"MATCH (q:Person) RETURN q.name AS a, 1 AS b, 1 AS c UNION ALL MATCH (p:Person) CALL algo.kHop(1, 1) UNWIND p.ssn AS totalReachable",
+		// The links of a variable-length pattern.
+		"MATCH (a:Person)-[r:KNOWS*1..2]->(b:Person) RETURN r",
+		"MATCH (a:Person)-[r:KNOWS*1..2]->(b:Person) RETURN COLLECT(r) AS x",
+		"MATCH (a:Person)-[r:KNOWS*1..2]->(b:Person) RETURN CASE WHEN true THEN r END AS x",
 		// One name for two things.
 		"CALL algo.nodeSimilarity(1, 2) YIELD score MERGE (score:Person {name: 'Aoife'}) RETURN score.ssn AS x",
 		"MATCH (p:Person) WITH MIN(p.ssn) AS a, p.name AS a RETURN a",
@@ -156,6 +175,46 @@ func TestMasking_Query_NoProjectionShowsAMaskedValue(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// SUM over n equal rows is n times the value, and a partial mask of that shows
+// digits of the value. AVG is a calculation in the same way.
+func TestMasking_Query_AggregateArithmeticIsRedacted(t *testing.T) {
+	server, token := newMaskedQueryServer(t)
+	setMaskingPolicy(t, server, token, maskingPolicyRequest{Properties: map[string]masking.MaskingStrategy{
+		"salary": masking.StrategyPartial,
+	}})
+	for _, aggregate := range []string{"SUM", "AVG"} {
+		_, rows := maskedQuery(t, server, token,
+			"MATCH (p:Person) WHERE p.name = 'Aoife' UNWIND range(1, 10) AS i RETURN "+aggregate+"(p.salary) AS x")
+		if rows[0]["x"] != "[REDACTED]" {
+			t.Errorf("%s: got %v, want [REDACTED]", aggregate, rows[0]["x"])
+		}
+	}
+}
+
+// The similarity of a vector to a unit vector is one component of it.
+func TestMasking_Query_SimilarityScoreFollowsTheVector(t *testing.T) {
+	const query = "MATCH (d:Doc) WHERE vector.similarity(d.embedding, $q) > 0.0 RETURN d.similarity_score AS s"
+	unit := map[string]any{"q": []float64{1, 0, 0}}
+	server, token := newMaskedQueryServer(t)
+	if err := server.graph.CreateVectorIndexForTenant("tenant-a", "embedding", 3, 16, 200, vector.MetricCosine); err != nil {
+		t.Fatalf("create index: %v", err)
+	}
+	seedMaskingNode(t, server, "tenant-a", "Doc", map[string]storage.Value{
+		"embedding": storage.VectorValue([]float32{0.6, 0.8, 0}),
+	})
+
+	setMaskingPolicy(t, server, token, maskingPolicyRequest{Properties: map[string]masking.MaskingStrategy{"embedding": masking.StrategyRedact}})
+	if body, rows := maskedQueryWith(t, server, token, query, unit); rows[0]["s"] != "[REDACTED]" {
+		t.Errorf("masked vector: got %s, want [REDACTED]", body)
+	}
+
+	// A policy on something else must leave the score usable.
+	setMaskingPolicy(t, server, token, maskingPolicyRequest{Properties: map[string]masking.MaskingStrategy{"ssn": masking.StrategyRedact}})
+	if body, rows := maskedQueryWith(t, server, token, query, unit); fmt.Sprintf("%.2v", rows[0]["s"]) != "0.6" {
+		t.Errorf("vector with no mask: got %s, want 0.6", body)
 	}
 }
 
@@ -211,6 +270,8 @@ func TestMasking_Query_LeavesTheRestOfTheResultAlone(t *testing.T) {
 		"MATCH (p:Person) WITH COLLECT(p.ssn) AS every RETURN size(every) AS n",
 		"MATCH (a:Person)-[r:KNOWS*1..2]->(b:Person) RETURN size(r) AS n",
 		"CALL algo.nodeSimilarity(1, 2)",
+		"MATCH (p:Person) CALL algo.kHop(1, 1) YIELD totalReachable UNWIND [1, 2] AS i",
+		"MATCH (p:Person) WITH p.ssn AS s CALL algo.kHop(1, 1)",
 		"CALL algo.nodeSimilarity(1, 2) RETURN score + 1 AS n",
 		"CALL algo.nodeSimilarity(1, 2) YIELD score RETURN score + 1 AS n",
 		"MATCH (p:Person) CALL algo.shortestPath(id(p), id(p)) YIELD path RETURN path",

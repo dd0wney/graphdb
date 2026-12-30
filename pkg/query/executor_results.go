@@ -483,6 +483,10 @@ func (e *Executor) buildRow(binding *BindingSet, items []*ReturnItem, columns []
 	return row, nil
 }
 
+// similarityScoreProperty reads the score of a vector search from the node that
+// it found. A stored property with this name takes precedence.
+const similarityScoreProperty = "similarity_score"
+
 // extractValueFromBinding extracts a value from a binding based on expression
 func (e *Executor) extractValueFromBinding(binding *BindingSet, expr *PropertyExpression, computer *AggregationComputer) any {
 	obj, ok := binding.bindings[expr.Variable]
@@ -498,7 +502,7 @@ func (e *Executor) extractValueFromBinding(binding *BindingSet, expr *PropertyEx
 				return computer.ExtractValue(prop)
 			}
 			// Synthetic property: similarity_score from VectorSearchStep
-			if expr.Property == "similarity_score" && binding.vectorScores != nil {
+			if expr.Property == similarityScoreProperty && binding.vectorScores != nil {
 				if score, ok := binding.vectorScores[expr.Variable]; ok {
 					return score
 				}
