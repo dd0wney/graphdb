@@ -253,6 +253,10 @@ func NewServerWithDataDir(graph *storage.GraphStorage, port int, dataDir string)
 			"SOURCE instance's, after a backup restore). See docs/BACKUP_RESTORE.md.", len(userStore.ListUsers()))
 	}
 
+	// After the administrator above: that one must exist also when the disk
+	// refuses the write.
+	userStore.PersistTo(authDataDir)
+
 	// Determine server environment for API key enforcement
 	serverEnv := "test" // default to test for safety
 	if os.Getenv("GRAPHDB_ENV") == "production" {

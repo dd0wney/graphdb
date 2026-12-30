@@ -42,12 +42,15 @@ type Claims struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	IssuedAt  time.Time `json:"issued_at"`
 	// TokenGeneration is the user's token-generation counter at issue time
-	// (security audit M-7). requireAuth rejects a token whose generation is
-	// older than the user's current counter, so bumping the counter (on
+	// (security audit M-7). UserStore.ActiveUser rejects a token whose
+	// generation is not the user's current counter, so bumping the counter (on
 	// password change, role change, or explicit revoke) invalidates every
 	// outstanding token without rotating the global JWT secret. Absent on
 	// legacy / offline-minted tokens → 0.
 	TokenGeneration int `json:"gen,omitempty"`
+	// External marks a token that an identity provider issued. UserID is then
+	// the subject at that provider, so the user store cannot check it.
+	External bool `json:"-"`
 }
 
 // RefreshClaims represents refresh token claims
@@ -55,6 +58,9 @@ type RefreshClaims struct {
 	UserID    string    `json:"user_id"`
 	ExpiresAt time.Time `json:"expires_at"`
 	IssuedAt  time.Time `json:"issued_at"`
+	// TokenGeneration is the user's counter at issue time, as in Claims.
+	// Absent on a token from before it was added → 0.
+	TokenGeneration int `json:"gen,omitempty"`
 }
 
 // JWTManager manages JWT token generation and validation
@@ -238,8 +244,16 @@ func (m *JWTManager) ValidateToken(_ context.Context, tokenString string) (*Clai
 	}, nil
 }
 
-// GenerateRefreshToken generates a refresh token
+// GenerateRefreshToken generates a refresh token of generation 0. Use
+// GenerateRefreshTokenWithGeneration for a user of a UserStore.
 func (m *JWTManager) GenerateRefreshToken(userID string) (string, error) {
+	return m.GenerateRefreshTokenWithGeneration(userID, 0)
+}
+
+// GenerateRefreshTokenWithGeneration generates a refresh token that carries the
+// token generation of the user. Without it a refresh token would outlive a
+// password change or a revocation, and give new access tokens.
+func (m *JWTManager) GenerateRefreshTokenWithGeneration(userID string, tokenGen int) (string, error) {
 	if userID == "" {
 		return "", ErrEmptyUserID
 	}
@@ -255,6 +269,9 @@ func (m *JWTManager) GenerateRefreshToken(userID string) (string, error) {
 		"iat":        now.Unix(),
 		"type":       "refresh", // Mark as refresh token
 	}
+	if tokenGen != 0 {
+		claims["gen"] = tokenGen
+	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 
@@ -266,10 +283,21 @@ func (m *JWTManager) GenerateRefreshToken(userID string) (string, error) {
 	return tokenString, nil
 }
 
-// ValidateRefreshToken validates a refresh token and returns the userID
+// ValidateRefreshToken validates a refresh token and returns the userID. It does
+// not check for a revocation: use ValidateRefreshTokenClaims and
+// UserStore.ActiveUser for that.
 func (m *JWTManager) ValidateRefreshToken(tokenString string) (string, error) {
+	claims, err := m.ValidateRefreshTokenClaims(tokenString)
+	if err != nil {
+		return "", err
+	}
+	return claims.UserID, nil
+}
+
+// ValidateRefreshTokenClaims validates a refresh token and returns its claims.
+func (m *JWTManager) ValidateRefreshTokenClaims(tokenString string) (*RefreshClaims, error) {
 	if tokenString == "" {
-		return "", ErrInvalidToken
+		return nil, ErrInvalidToken
 	}
 
 	// Parse token
@@ -281,43 +309,50 @@ func (m *JWTManager) ValidateRefreshToken(tokenString string) (string, error) {
 	})
 
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrInvalidToken, err)
+		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
 
 	if !token.Valid {
-		return "", ErrInvalidToken
+		return nil, ErrInvalidToken
 	}
 
 	// Extract claims
 	claimsMap, ok := token.Claims.(jwt.MapClaims)
 	if !ok {
-		return "", ErrInvalidClaims
+		return nil, ErrInvalidClaims
 	}
 
 	// Verify it's a refresh token
 	tokenType, ok := claimsMap["type"].(string)
 	if !ok || tokenType != "refresh" {
-		return "", fmt.Errorf("%w: not a refresh token", ErrInvalidToken)
+		return nil, fmt.Errorf("%w: not a refresh token", ErrInvalidToken)
 	}
 
 	// Extract userID
 	userID, ok := claimsMap["user_id"].(string)
 	if !ok || userID == "" {
-		return "", fmt.Errorf("%w: missing or invalid user_id", ErrInvalidClaims)
+		return nil, fmt.Errorf("%w: missing or invalid user_id", ErrInvalidClaims)
 	}
 
 	// Check expiration
 	expiresAtFloat, ok := claimsMap["expires_at"].(float64)
 	if !ok {
-		return "", fmt.Errorf("%w: missing or invalid expires_at", ErrInvalidClaims)
+		return nil, fmt.Errorf("%w: missing or invalid expires_at", ErrInvalidClaims)
 	}
 	expiresAt := time.Unix(int64(expiresAtFloat), 0)
 
 	if time.Now().After(expiresAt) {
-		return "", ErrExpiredToken
+		return nil, ErrExpiredToken
 	}
 
-	return userID, nil
+	refresh := &RefreshClaims{UserID: userID, ExpiresAt: expiresAt}
+	if v, ok := claimsMap["issued_at"].(float64); ok {
+		refresh.IssuedAt = time.Unix(int64(v), 0)
+	}
+	if v, ok := claimsMap["gen"].(float64); ok {
+		refresh.TokenGeneration = int(v)
+	}
+	return refresh, nil
 }
 
 // Name returns the validator name for logging/debugging.

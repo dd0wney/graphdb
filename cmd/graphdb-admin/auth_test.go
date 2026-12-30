@@ -19,7 +19,7 @@ const testSecret = "test-only-secret-at-least-32-chars-long!!"
 // #226: a minted token must validate under the same secret and carry the
 // requested identity/role/tenant.
 func TestMintToken_RoundTrips(t *testing.T) {
-	token, err := mintToken(testSecret, "u-1", "alice", auth.RoleEditor, "tenant-x", time.Hour)
+	token, err := mintToken(testSecret, "u-1", "alice", auth.RoleEditor, "tenant-x", 0, time.Hour)
 	if err != nil {
 		t.Fatalf("mintToken: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestMintToken_Errors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := mintToken(tc.secret, tc.id, tc.user, tc.role, tc.tenant, time.Hour); err == nil {
+			if _, err := mintToken(tc.secret, tc.id, tc.user, tc.role, tc.tenant, 0, time.Hour); err == nil {
 				t.Errorf("mintToken(%s) = nil error, want failure", tc.name)
 			}
 		})

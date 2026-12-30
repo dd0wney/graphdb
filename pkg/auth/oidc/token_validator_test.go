@@ -267,6 +267,11 @@ func TestOIDCTokenValidator_ValidateToken(t *testing.T) {
 			if claims.Role != tt.wantRole {
 				t.Errorf("Expected role %q, got %q", tt.wantRole, claims.Role)
 			}
+			// Without the mark the handlers would look for the subject in the
+			// user store and refuse each administrator of the provider.
+			if !claims.External {
+				t.Error("the claims are not marked as external")
+			}
 		})
 	}
 }

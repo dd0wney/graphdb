@@ -3,6 +3,7 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"sync"
 
@@ -17,6 +18,12 @@ var (
 	ErrWeakPassword       = errors.New("password must be at least 8 characters")
 	ErrInvalidUsername    = errors.New("username must be 3-50 alphanumeric characters")
 	ErrPasswordHashFailed = errors.New("failed to hash password")
+	// ErrUsersNotSaved means the change could not be written to disk, so it was
+	// not made. It is safe to repeat the change.
+	ErrUsersNotSaved = errors.New("the user change could not be saved")
+	// ErrTokenRevoked means the token is older than the last password change,
+	// role change or revocation of its user.
+	ErrTokenRevoked = errors.New("token has been revoked")
 )
 
 const (
@@ -44,11 +51,10 @@ type User struct {
 	Role         string `json:"role"`
 	CreatedAt    int64  `json:"created_at"`
 	// TokenGeneration is the user's revocation counter (security audit
-	// M-7). It is embedded in every login-issued JWT; requireAuth rejects
-	// a token whose generation is older than this. Bumped on password
-	// change, role change, or explicit RevokeUserTokens — invalidating all
-	// outstanding tokens for the user without rotating the global JWT
-	// secret. Serializes with the user (persists wherever SaveUsers runs).
+	// M-7). It is embedded in every login-issued JWT, and ActiveUser rejects
+	// a token with a different generation. Bumped on password change, role
+	// change, or explicit RevokeUserTokens — invalidating all outstanding
+	// tokens for the user without rotating the global JWT secret.
 	TokenGeneration int `json:"token_generation,omitempty"`
 
 	// OIDC-specific fields (populated for OIDC users)
@@ -67,15 +73,21 @@ func (u *User) IsOIDCUser() bool {
 	return u.AuthProvider == AuthProviderOIDC
 }
 
-// UserStore manages user storage and authentication
+// UserStore manages user storage and authentication.
+//
+// A stored User never changes: a change stores a new one. So a caller can read
+// the User that it got without a lock.
 type UserStore struct {
 	users       map[string]*User  // userID -> User
 	usernameMap map[string]string // username -> userID
 	oidcSubMap  map[string]string // "issuer|subject" -> userID (for OIDC user lookup)
 	mu          sync.RWMutex
-	// saveMu orders complete saves. mu is a read lock during a save, so without
-	// it an older state could be published last. Taken before mu.
-	saveMu sync.Mutex
+
+	// changeMu is held for a complete change or save, so that no older state
+	// is written last. Taken before mu. Only a holder writes the maps, so a
+	// holder can read them without mu.
+	changeMu sync.Mutex
+	dataDir  string // where a change is saved; empty for a store in memory
 }
 
 // NewUserStore creates a new user store
@@ -87,6 +99,76 @@ func NewUserStore() *UserStore {
 	}
 }
 
+// PersistTo saves each later change to dataDir before the change takes effect.
+// Without this call the store is in memory only.
+func (s *UserStore) PersistTo(dataDir string) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	s.dataDir = dataDir
+}
+
+// ActiveUser returns the user of a token that this server issued. It refuses a
+// token of a user that is gone, and a token from before the last password
+// change, role change or revocation.
+//
+// A generation above the present one is refused too. It is from a state that a
+// restore or an older release lost, and a later revocation would miss it.
+func (s *UserStore) ActiveUser(userID string, tokenGeneration int) (*User, error) {
+	user, err := s.GetUserByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if tokenGeneration != user.TokenGeneration {
+		return nil, ErrTokenRevoked
+	}
+	return user, nil
+}
+
+// put stores user in place of the one with the same ID. Caller holds changeMu.
+func (s *UserStore) put(user *User) error {
+	users := maps.Clone(s.users)
+	users[user.ID] = user
+	return s.replace(users)
+}
+
+// replace saves users and then makes them the state of the store. The order is
+// what lets an error mean that nothing changed. Caller holds changeMu.
+func (s *UserStore) replace(users map[string]*User) error {
+	if s.dataDir != "" {
+		if err := writeUsers(s.dataDir, users); err != nil {
+			return fmt.Errorf("%w: %w", ErrUsersNotSaved, err)
+		}
+	}
+	s.publish(users)
+	return nil
+}
+
+// publish makes users the state of the store. Caller holds changeMu.
+func (s *UserStore) publish(users map[string]*User) {
+	usernames := make(map[string]string, len(users))
+	subjects := make(map[string]string)
+	for id, user := range users {
+		usernames[user.Username] = id
+		if user.OIDCSubject != "" && user.OIDCIssuer != "" {
+			subjects[oidcKey(user.OIDCIssuer, user.OIDCSubject)] = id
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.users, s.usernameMap, s.oidcSubMap = users, usernames, subjects
+}
+
+// change stores a changed copy of a user. Caller holds changeMu.
+func (s *UserStore) change(userID string, apply func(*User)) error {
+	user, exists := s.users[userID]
+	if !exists {
+		return fmt.Errorf("%w: %s", ErrUserNotFound, userID)
+	}
+	next := *user
+	apply(&next)
+	return s.put(&next)
+}
+
 // oidcKey creates a unique key for OIDC subject lookup (issuer + subject)
 func oidcKey(issuer, subject string) string {
 	return issuer + "|" + subject
@@ -94,8 +176,8 @@ func oidcKey(issuer, subject string) string {
 
 // CreateUser creates a new user with hashed password
 func (s *UserStore) CreateUser(username, password, role string) (*User, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 
 	// Validate username
 	if err := validateUsername(username); err != nil {
@@ -133,10 +215,9 @@ func (s *UserStore) CreateUser(username, password, role string) (*User, error) {
 		CreatedAt:    0, // Will be set by application
 	}
 
-	// Store user
-	s.users[user.ID] = user
-	s.usernameMap[username] = user.ID
-
+	if err := s.put(user); err != nil {
+		return nil, err
+	}
 	return user, nil
 }
 
@@ -204,64 +285,44 @@ func (s *UserStore) ListUsers() []*User {
 
 // UpdateUserRole updates a user's role
 func (s *UserStore) UpdateUserRole(userID, newRole string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 
 	// Validate role
 	if !validRoles[newRole] {
 		return fmt.Errorf("%w: %s", ErrInvalidRole, newRole)
 	}
 
-	// Get user
-	user, exists := s.users[userID]
-	if !exists {
-		return fmt.Errorf("%w: %s", ErrUserNotFound, userID)
-	}
-
 	// Update role and bump the generation counter (M-7 / closes AUTH-7):
 	// a role downgrade must take effect on outstanding tokens, not linger
 	// until they expire — bumping the counter forces re-auth at the new role.
-	user.Role = newRole
-	user.TokenGeneration++
-
-	return nil
+	return s.change(userID, func(user *User) {
+		user.Role = newRole
+		user.TokenGeneration++
+	})
 }
 
 // DeleteUser deletes a user
 func (s *UserStore) DeleteUser(userID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 
-	// Get user
-	user, exists := s.users[userID]
-	if !exists {
+	if _, exists := s.users[userID]; !exists {
 		return fmt.Errorf("%w: %s", ErrUserNotFound, userID)
 	}
-
-	// Delete from all maps
-	delete(s.users, userID)
-	delete(s.usernameMap, user.Username)
-	if user.OIDCSubject != "" && user.OIDCIssuer != "" {
-		delete(s.oidcSubMap, oidcKey(user.OIDCIssuer, user.OIDCSubject))
-	}
-
-	return nil
+	users := maps.Clone(s.users)
+	delete(users, userID)
+	return s.replace(users)
 }
 
 // ChangePassword changes a user's password
 func (s *UserStore) ChangePassword(userID, newPassword string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 
 	// Validate password
 	if err := validatePassword(newPassword); err != nil {
 		return err
-	}
-
-	// Get user
-	user, exists := s.users[userID]
-	if !exists {
-		return fmt.Errorf("%w: %s", ErrUserNotFound, userID)
 	}
 
 	// Hash new password
@@ -272,26 +333,20 @@ func (s *UserStore) ChangePassword(userID, newPassword string) error {
 
 	// Update password and revoke all outstanding tokens (M-7): a password
 	// change must invalidate sessions issued under the old password.
-	user.PasswordHash = hashedPassword
-	user.TokenGeneration++
-
-	return nil
+	return s.change(userID, func(user *User) {
+		user.PasswordHash = hashedPassword
+		user.TokenGeneration++
+	})
 }
 
 // RevokeUserTokens invalidates every outstanding token for the user by
-// bumping its generation counter (security audit M-7). The next
-// requireAuth on any pre-existing token sees a stale generation and 401s.
+// bumping its generation counter (security audit M-7). ActiveUser then refuses
+// each access token and refresh token from before the call.
 // Use after a credential compromise or to force re-authentication.
 func (s *UserStore) RevokeUserTokens(userID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	user, exists := s.users[userID]
-	if !exists {
-		return fmt.Errorf("%w: %s", ErrUserNotFound, userID)
-	}
-	user.TokenGeneration++
-	return nil
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	return s.change(userID, func(user *User) { user.TokenGeneration++ })
 }
 
 // Helper functions
@@ -373,19 +428,20 @@ func (s *UserStore) CreateOrUpdateOIDCUser(info *OIDCUserInfo, createdAt int64) 
 		return nil, false, errors.New("OIDC subject and issuer are required")
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 
-	key := oidcKey(info.Issuer, info.Subject)
 	isNew := false
 
 	// Check if user already exists
-	userID, exists := s.oidcSubMap[key]
+	userID, exists := s.oidcSubMap[oidcKey(info.Issuer, info.Subject)]
 	var user *User
 
 	if exists {
 		// Update existing user
-		user = s.users[userID]
+		stored := s.users[userID]
+		next := *stored
+		user = &next
 		user.Email = info.Email
 		user.EmailVerified = info.EmailVerified
 		user.DisplayName = info.Name
@@ -395,6 +451,17 @@ func (s *UserStore) CreateOrUpdateOIDCUser(info *OIDCUserInfo, createdAt int64) 
 		// Update role if provided (don't downgrade, only upgrade)
 		if info.Role != "" && rolePriority(info.Role) > rolePriority(user.Role) {
 			user.Role = info.Role
+		}
+
+		// The time of the last login alone is not worth a write to disk at
+		// each login. It reaches the file with the next change.
+		sameButTime := *stored
+		sameButTime.LastLoginAt = user.LastLoginAt
+		if sameButTime == *user {
+			users := maps.Clone(s.users)
+			users[userID] = user
+			s.publish(users)
+			return user, false, nil
 		}
 	} else {
 		// Create new user
@@ -420,13 +487,11 @@ func (s *UserStore) CreateOrUpdateOIDCUser(info *OIDCUserInfo, createdAt int64) 
 			CreatedAt:     createdAt,
 			LastLoginAt:   createdAt,
 		}
-
-		// Store user in all maps
-		s.users[user.ID] = user
-		s.usernameMap[username] = user.ID
-		s.oidcSubMap[key] = user.ID
 	}
 
+	if err := s.put(user); err != nil {
+		return nil, false, err
+	}
 	return user, isNew, nil
 }
 
