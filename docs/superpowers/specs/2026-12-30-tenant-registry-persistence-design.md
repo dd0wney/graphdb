@@ -170,7 +170,11 @@ A restart hides the first four today. With a file, they become permanent.
 2. **A deleted tenant can come back.** Suspend and then activate makes it active again. Repair: delete is final. Suspend, activate and update of a deleted tenant answer 409.
 3. **A delete keeps the masking policy** and the text of the record. The new delete order repairs both.
 4. **A new tenant is open before it has a policy.** Create makes it active at once. Repair: create accepts an optional `"status": "suspended"`. The administrator sets the policy and then activates the tenant.
-5. **A backup can pass the verification and still be useless.** The code opens a file and then reads the size by its path (`archive.go:222`, `:242`). If a new snapshot replaces the file between the two, the archive holds a cut file with a correct hash. A test forced this moment: `Verify` passed, and the restored store refused to open. The window is short, and a tenant delete or a second backup can hit it. Repair: take the size from the open file.
+5. **A backup during a change can be wrong and still pass the verification.** Two tests forced the moment:
+   - **A tenant delete while the backup copies the snapshot.** The delete compacts the WAL, so the archive gets the old snapshot and the new WAL. The restored store opened without an error, a confirmed node was absent, and an edge pointed to it. This window lasts as long as the copy of the snapshot.
+   - **A new snapshot between "open the file" and "read its size by its path"** (`archive.go:222`, `:242`). The archive holds a cut file with a correct hash, and the restored store refuses to open. This window is very short.
+
+   Repair: open the WAL and the snapshot under the lock of `CompactWAL`, and then stream from the open files, with the size of the open file.
 
 ## What a client sees
 
@@ -203,7 +207,7 @@ The sweep opens the store on the real file system and then switches to the simul
 
 The repair: directories can be opened and synced, the data follows a file through a rename, and each directory keeps an ordered list of changes that are not safe yet. A power cut undoes the data first and then the directory changes, the newest first. The undo is an option, so the present tests stay as they are. The tool gets tests for its own mistakes.
 
-**CI does not run the tests of 43 packages.** `TEST_PKGS` in the `Makefile` omits them. Examples are `pkg/tenant`, `pkg/masking`, `pkg/backup`, `pkg/auth` and `pkg/encryption`. The log of the last green run on `main` (52668360487) shows tests of 15 packages only. All omitted packages pass on the development machine, in 24 seconds together. The first pull request adds them, and a check that finds a new package with tests that CI does not run.
+**CI does not run the tests of 43 packages.** `TEST_PKGS` in the `Makefile` omits them. Examples are `pkg/tenant`, `pkg/masking`, `pkg/backup`, `pkg/auth` and `pkg/encryption`. The log of the last green run on `main` (52668360487) shows tests of 15 packages only. All omitted packages pass on the development machine, in 24 seconds together. The first pull request replaces the list with `./pkg/... ./cmd/...`, so a new package cannot be forgotten.
 
 ## Order of the work
 
