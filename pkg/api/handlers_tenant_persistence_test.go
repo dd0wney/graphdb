@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dd0wney/graphdb/pkg/auth"
 	"github.com/dd0wney/graphdb/pkg/storage"
@@ -227,6 +228,9 @@ func TestDeleteTenant_FailureAtTheData(t *testing.T) {
 				t.Errorf("the answer names a file: %s", resp)
 			}
 			wantTenant(h, "after the failure", tenant.TenantStatusSuspended, true, 0)
+			// The delete does not run any more, so the administrator decides.
+			h.want(http.StatusOK, "POST", "/api/v1/tenants/acme/activate", "", "")
+			h.want(http.StatusOK, "POST", "/api/v1/tenants/acme/suspend", "", "")
 			if code, _ := h.call(mintTestToken(t, h.server, auth.RoleViewer, "viewer-acme", "acme"), "GET", "/nodes", "", ""); code != http.StatusForbidden {
 				t.Errorf("a data request after the failure = %d, want 403", code)
 			}
@@ -237,6 +241,33 @@ func TestDeleteTenant_FailureAtTheData(t *testing.T) {
 			store.err = nil
 			wantCompleteDelete(h)
 		})
+	}
+}
+
+// An activate that arrives while a delete runs would open the tenant, and its
+// clients could write data that the delete does not see.
+func TestDeleteTenant_NoActivateWhileItRuns(t *testing.T) {
+	h, _, _ := deleteFixture(t)
+	for i := range 2000 {
+		if _, err := h.server.graph.CreateNodeWithTenant("acme", []string{"N"}, map[string]storage.Value{"i": storage.IntValue(int64(i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activated := make(chan int, 1)
+	go func() {
+		for {
+			record, err := h.server.registry.State().Get("acme")
+			if err != nil || record.Status != tenant.TenantStatusActive {
+				break
+			}
+			time.Sleep(50 * time.Microsecond)
+		}
+		code, _ := h.call(h.admin, "POST", "/api/v1/tenants/acme/activate", "", "")
+		activated <- code
+	}()
+	h.want(http.StatusOK, "DELETE", "/api/v1/tenants/acme", "", "")
+	if code := <-activated; code != http.StatusConflict {
+		t.Errorf("an activate during the delete = %d, want 409", code)
 	}
 }
 

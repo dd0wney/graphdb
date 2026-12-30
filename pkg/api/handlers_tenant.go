@@ -289,7 +289,16 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	//    leaves the tenant as it was, and each later failure leaves it
 	//    closed to data requests with its masking policy in place. A repeat
 	//    of a completed delete finds it deleted, which is closed too.
-	if err := s.registry.Suspend(tenantID); err != nil && !errors.Is(err, tenant.ErrTenantDeleted) {
+	defer s.registry.BeginDelete(tenantID)()
+	switch err := s.registry.Suspend(tenantID); {
+	case err == nil:
+		// When the process stops before the delete ends, this event tells why
+		// the tenant is suspended.
+		event := tenantEvent(tenantID, audit.ActionUpdate)
+		event.Status = audit.StatusSuccess
+		event.Metadata = map[string]any{"action": "suspend", "cause": "delete"}
+		s.logRequestEvent(r, event)
+	case !errors.Is(err, tenant.ErrTenantDeleted):
 		s.respondTenantChangeError(w, r, tenantEvent(tenantID, audit.ActionDelete), err)
 		return
 	}
@@ -589,7 +598,7 @@ func (s *Server) respondTenantChangeError(w http.ResponseWriter, r *http.Request
 	switch {
 	case errors.Is(err, tenant.ErrTenantNotFound):
 		s.respondError(w, http.StatusNotFound, "Tenant not found")
-	case errors.Is(err, tenant.ErrTenantDeleted), errors.Is(err, tenant.ErrTenantExists):
+	case errors.Is(err, tenant.ErrTenantDeleted), errors.Is(err, tenant.ErrTenantExists), errors.Is(err, tenant.ErrDeleteRunning):
 		s.respondError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, tenant.ErrInvalidTenantID), errors.Is(err, tenant.ErrInvalidTenantName):
 		s.respondError(w, http.StatusBadRequest, err.Error())

@@ -760,3 +760,28 @@ func TestRegistry_UsageAndQuota(t *testing.T) {
 		t.Errorf("usage after a restart = %+v, %v; want zero", after, err)
 	}
 }
+
+func TestRegistry_BeginDelete(t *testing.T) {
+	r, err := OpenRegistry(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Create(&Tenant{ID: "acme", Name: "Acme Corp"}); err != nil {
+		t.Fatal(err)
+	}
+	first, second := r.BeginDelete("acme"), r.BeginDelete("acme")
+	if err := r.Suspend("acme"); err != nil {
+		t.Errorf("suspend during a delete: %v", err)
+	}
+	first()
+	if err := r.Activate("acme"); !errors.Is(err, ErrDeleteRunning) {
+		t.Errorf("activate while the second delete runs = %v, want ErrDeleteRunning", err)
+	}
+	if err := r.Activate("default"); err != nil {
+		t.Errorf("activate of a different tenant: %v", err)
+	}
+	second()
+	if err := r.Activate("acme"); err != nil {
+		t.Errorf("activate after both deletes ended: %v", err)
+	}
+}

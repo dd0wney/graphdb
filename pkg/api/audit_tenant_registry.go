@@ -49,8 +49,11 @@ func (s *Server) auditStart() {
 		if s.graph.CountNodesForTenant(id) == 0 && s.graph.CountEdgesForTenant(id) == 0 {
 			continue
 		}
-		if _, err := state.Get(id); err != nil {
+		switch record, err := state.Get(id); {
+		case err != nil:
 			log.Printf("⚠️  Tenant %q has data and no tenant record. An administrator can create the record.", id)
+		case record.Status == tenant.TenantStatusDeleted:
+			log.Printf("⚠️  Tenant %q is deleted and still has data. Delete it again to complete the erasure.", id)
 		}
 	}
 }

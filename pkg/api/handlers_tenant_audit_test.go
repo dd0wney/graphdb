@@ -149,6 +149,19 @@ func TestAudit_DeleteNotComplete(t *testing.T) {
 	})
 }
 
+// A process that stops during a delete leaves a suspended tenant. The event
+// tells an operator why.
+func TestAudit_ADeleteSuspendsFirst(t *testing.T) {
+	h, _, _ := deleteFixture(t)
+	h.server.inMemoryAuditLogger.Clear()
+	h.want(http.StatusOK, "DELETE", "/api/v1/tenants/acme", "", "")
+	h.want(http.StatusOK, "DELETE", "/api/v1/tenants/acme", "", "")
+	event := onlyEvent(h, "two deletes", audit.Filter{ResourceID: "acme", Action: audit.ActionUpdate})
+	if event.Status != audit.StatusSuccess || event.Metadata["action"] != "suspend" || event.Metadata["cause"] != "delete" || event.Username == "" {
+		t.Errorf("event = %+v", *event)
+	}
+}
+
 func TestAudit_ADeleteThatRemovesAPolicy(t *testing.T) {
 	removed := audit.Filter{ResourceType: audit.ResourceCompliance, Action: audit.ActionDelete}
 	h, _, _ := deleteFixture(t)
@@ -217,7 +230,7 @@ func TestAudit_AStartThatEncryptsTheFile(t *testing.T) {
 	}
 }
 
-func TestStartLogsATenantWithDataAndNoRecord(t *testing.T) {
+func TestStartLogsATenantWithDataItShouldNotHave(t *testing.T) {
 	dir := t.TempDir()
 	first := harnessOn(t, dir)
 	first.want(http.StatusCreated, "POST", "/api/v1/tenants", `{"id":"acme","name":"Acme Corp"}`, "")
@@ -228,6 +241,10 @@ func TestStartLogsATenantWithDataAndNoRecord(t *testing.T) {
 	if err := first.server.graph.DeleteNodeForTenant(node, "emptied"); err != nil {
 		t.Fatal(err)
 	}
+	// A write that passed the status check before a delete can land after it.
+	first.want(http.StatusCreated, "POST", "/api/v1/tenants", `{"id":"erased","name":"Erased Corp"}`, "")
+	first.want(http.StatusOK, "DELETE", "/api/v1/tenants/erased", "", "")
+	seedSSN(first, "erased")
 	copied := copyDataDir(t, dir)
 
 	var output bytes.Buffer
@@ -236,13 +253,15 @@ func TestStartLogsATenantWithDataAndNoRecord(t *testing.T) {
 	harnessOn(t, copied)
 	log.SetOutput(os.Stderr)
 
-	var lines []string
-	for _, line := range strings.Split(output.String(), "\n") {
-		if strings.Contains(line, "no tenant record") {
-			lines = append(lines, line)
+	for text, id := range map[string]string{"no tenant record": `"orphan"`, "deleted and still has data": `"erased"`} {
+		var lines []string
+		for _, line := range strings.Split(output.String(), "\n") {
+			if strings.Contains(line, text) {
+				lines = append(lines, line)
+			}
 		}
-	}
-	if len(lines) != 1 || !strings.Contains(lines[0], `"orphan"`) {
-		t.Errorf("lines about a tenant with data and no record = %q, want one about orphan", lines)
+		if len(lines) != 1 || !strings.Contains(lines[0], id) {
+			t.Errorf("lines with %q = %q, want one about %s", text, lines, id)
+		}
 	}
 }

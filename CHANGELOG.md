@@ -39,7 +39,8 @@ and no record gets 403, and the start logs its ID.
   go above 16 MiB.
 - **A tenant delete suspends the tenant first.** It then deletes the data, and removes the masking policy
   last. If a step after the suspend fails, the answer is 500 with "The delete is not complete. Send the
-  request again.", and the tenant stays suspended with its policy.
+  request again.", and the tenant stays suspended with its policy. An activate while the delete runs gets
+  409. The start logs the ID of a deleted tenant that still has data.
 - **A deleted tenant keeps its ID, status and times only.** A `GET` shows an empty name.
 - **`TENANT_ENABLED=false` no longer opens a suspended or deleted tenant.** Such a tenant gets 403. A
   tenant with no record is accepted, as before.

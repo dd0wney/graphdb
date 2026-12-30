@@ -38,6 +38,8 @@ type Registry struct {
 	// writers is held from the copy of the state to its publication, so two
 	// changes cannot lose one of them. Readers never take it.
 	writers sync.Mutex
+	// deletes counts the running deletes of each tenant. writers guards it.
+	deletes map[tenantid.TenantID]int
 	state   atomic.Pointer[State]
 	store   DocumentStore // nil works in memory only
 	created bool
@@ -51,7 +53,7 @@ type Registry struct {
 // memory. A caller that gets an error must not serve requests: an empty list
 // would show data that a policy hides.
 func OpenRegistry(store DocumentStore) (*Registry, error) {
-	r := &Registry{store: store, created: true, usage: make(map[tenantid.TenantID]*TenantUsage)}
+	r := &Registry{store: store, created: true, deletes: make(map[tenantid.TenantID]int), usage: make(map[tenantid.TenantID]*TenantUsage)}
 	loaded := newState()
 	if store != nil {
 		content, found, err := store.ReadTenantDocument()
@@ -191,6 +193,9 @@ func (r *Registry) Update(id string, change func(*Tenant) error) (*Tenant, error
 		if changed.Status == "" {
 			changed.Status = record.Status
 		}
+		if changed.Status == TenantStatusActive && r.deletes[tenantid.TenantID(id)] > 0 {
+			return fmt.Errorf("%w: %s", ErrDeleteRunning, id)
+		}
 		changed.UpdatedAt = time.Now().UnixMilli()
 		next.tenants[tenantid.TenantID(id)] = changed
 		return nil
@@ -213,6 +218,22 @@ func (r *Registry) setStatus(id string, status TenantStatus) error {
 		return nil
 	})
 	return err
+}
+
+// BeginDelete refuses each change that keeps or makes the tenant active, until
+// the caller calls end. Without it an activate could let clients write data
+// that the running delete does not see. It does not change the record.
+func (r *Registry) BeginDelete(id string) (end func()) {
+	key := tenantid.TenantID(id)
+	add := func(n int) {
+		r.writers.Lock()
+		defer r.writers.Unlock()
+		if r.deletes[key] += n; r.deletes[key] == 0 {
+			delete(r.deletes, key)
+		}
+	}
+	add(1)
+	return func() { add(-1) }
 }
 
 // FinishDelete makes the final record of a deleted tenant, which holds the ID,
