@@ -25,12 +25,32 @@ func (s *Server) maskResultRows(ctx context.Context, q *query.Query, columns []s
 		return rows
 	}
 	exposures := query.ColumnExposures(q, columns)
+	shown := make(map[string]bool, len(exposures))
+	for name, exposure := range exposures {
+		shown[name] = showsNoMaskedValue(policy, s.masker, exposure)
+	}
 	for _, row := range rows {
 		for name, value := range row {
-			row[name] = maskExposedValue(policy, s.masker, exposures[name], value)
+			if !shown[name] {
+				row[name] = maskExposedValue(policy, s.masker, exposures[name], value)
+			}
 		}
 	}
 	return rows
+}
+
+// showsNoMaskedValue reports whether a column can stay as it is. It checks the
+// name of each property behind the column, and a query can name a thousand of
+// them, so it must run one time for a column and not for each row.
+func showsNoMaskedValue(policy *masking.Policy, masker *masking.Masker, exposure query.Exposure) bool {
+	switch exposure.Kind {
+	case query.ExposesNothing, query.ExposesEntity:
+		return true
+	case query.ExposesProperty, query.ExposesDerived:
+		return !slices.ContainsFunc(exposure.Properties, func(name string) bool { return policy.Masks(name, masker) })
+	default:
+		return false
+	}
 }
 
 // maskLinkList masks the links that a variable-length pattern binds. The list
@@ -53,12 +73,10 @@ func (s *Server) maskLinkList(ctx context.Context, links []*storage.Edge) []*sto
 	return masked
 }
 
+// maskExposedValue masks one value of a column that shows a masked property.
 func maskExposedValue(policy *masking.Policy, masker *masking.Masker, exposure query.Exposure, value any) any {
 	if value == nil || value == "" {
 		return value // nothing to hide: a missing property, or toUpper of one
-	}
-	if exposure.Kind == query.ExposesNothing || exposure.Kind == query.ExposesEntity {
-		return value
 	}
 	if items, isList := value.([]any); isList && exposure.ListDepth > 0 {
 		exposure.ListDepth--
@@ -75,10 +93,6 @@ func maskExposedValue(policy *masking.Policy, masker *masking.Masker, exposure q
 	case query.ExposesPropertyMap:
 		if properties, isMap := value.(map[string]any); isMap {
 			return policy.Apply(properties, masker)
-		}
-	case query.ExposesDerived:
-		if !slices.ContainsFunc(exposure.Properties, func(name string) bool { return policy.Masks(name, masker) }) {
-			return value
 		}
 	}
 	// The strategy of a property does not fit a calculated value: "partial"

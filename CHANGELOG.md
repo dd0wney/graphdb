@@ -25,10 +25,10 @@ control: see `docs/COMPLIANCE.md` 4.3 and 4.4.
   policy masked `RETURN p`, but `RETURN p.ssn`, an alias, `COLLECT(p.ssn)`, `properties(p)` and a calculated
   value such as `toUpper(p.ssn)` gave the stored value. A column that is a property now has the masked
   value that the node has. A value calculated from a masked property, `SUM` and `AVG` included, is now
-  `[REDACTED]`. So is `n.similarity_score` when the policy masks the vector. The rows that a query finds,
-  their order and their groups do not change, and a tenant without a policy sees no difference. With
-  `auto_detect`, a calculation on a property with a detected name is redacted too, also when the property
-  holds a number. A policy does not stop a user who can send queries and wants to find a value:
+  `[REDACTED]`, unless it is empty or `null`. So is `n.similarity_score` when the policy masks the vector.
+  The rows that a query finds, their order and their groups do not change, and a tenant without a policy
+  sees no difference. With `auto_detect`, a calculation on a property with a detected name is redacted too,
+  also when the property holds a number. A policy does not stop a user who can send queries or filters and wants to find a value:
   `docs/COMPLIANCE.md` 4.4 lists the ways that remain.
 - **A masking policy did not cover the text of a search or the properties of a relationship in GraphQL.**
   The `snippet` of `POST /search` and `POST /hybrid-search`, and the `page_content` of `POST /v1/retrieve`,
@@ -37,8 +37,8 @@ control: see `docs/COMPLIANCE.md` 4.3 and 4.4.
   by its stored text.
 - **A masking policy did not cover the links of a variable-length pattern.** `MATCH (a)-[r:NEXT*1..3]->(b)
   RETURN r` gave the stored value of each property in base64. The value is now masked. The form of the list
-  does not change in this release: each value is still `{"Type": 0, "Data": "<base64>"}`, and the next
-  minor release gives these links the form of a single link.
+  does not change in this release: each value is still `{"Type": <n>, "Data": "<base64>"}`, and a masked
+  value has type 0, which is text. The next minor release gives these links the form of a single link.
 - **The masking strategy `tokenize` could stop the server.** All requests wrote to one map without a lock, so
   requests at the same time could end the process with `concurrent map writes`. The map also kept each masked
   value in memory. It is gone, and the tokens are the same as before.
