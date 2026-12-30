@@ -101,10 +101,10 @@ func TestA5_TenantContextPropagatesFromJWT(t *testing.T) {
 	defer cleanup()
 
 	const wantTenant = "acme-corp"
-	// withTenant validates against tenantStore — pre-create the tenant
+	// withTenant validates against the registry — pre-create the tenant
 	// so the middleware doesn't reject with 403 "tenant not found".
-	if server.tenantStore != nil {
-		if err := server.tenantStore.Create(&tenant.Tenant{
+	if server.tenantsEnabled {
+		if err := server.registry.Create(&tenant.Tenant{
 			ID:     wantTenant,
 			Name:   "Acme Corp (test)",
 			Status: tenant.TenantStatusActive,

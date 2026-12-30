@@ -305,8 +305,8 @@ func (s *Server) getGraphQLHandlerForTenant(tenantID string) (*graphql.GraphQLHa
 		// to GraphQL responses (mirrors the REST applyMaskingPolicy
 		// hook at server_helpers.go).
 		maskingDeps := &graphql.MaskingDeps{
-			Store:  s.maskingPolicyStore,
-			Masker: s.masker,
+			Registry: s.registry,
+			Masker:   s.masker,
 		}
 		schema, err := graphql.GenerateSchemaWithLimitsForTenant(s.graph, s.limitConfig, tenantID, maskingDeps)
 		if err != nil {

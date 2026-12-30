@@ -17,11 +17,11 @@ import (
 // but doesn't seed named tenants; only "default" is auto-created.
 func seedComplianceTestTenants(t *testing.T, s *Server) {
 	t.Helper()
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		return
 	}
 	for _, id := range []string{"tenant-a", "tenant-b"} {
-		if err := s.tenantStore.Create(&tenant.Tenant{ID: id, Name: id, Status: tenant.TenantStatusActive}); err != nil {
+		if err := s.registry.Create(&tenant.Tenant{ID: id, Name: id, Status: tenant.TenantStatusActive}); err != nil {
 			t.Fatalf("seed tenant %s: %v", id, err)
 		}
 	}

@@ -140,7 +140,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/apikeys/", s.requireAdmin(s.handleAPIKey))
 
 	// Multi-tenant management endpoints
-	if s.tenantStore != nil {
+	if s.tenantsEnabled {
 		// Admin-only tenant management
 		mux.HandleFunc("/api/v1/tenants", s.requireAdmin(s.handleTenantsEndpoint))
 		// A tenant context is required: handleGetTenant's self-access check compares
@@ -228,7 +228,7 @@ func (s *Server) Start() error {
 	log.Printf("   Revoke Key:    DELETE %s://%s/api/v1/apikeys/{id} (admin)", protocol, addr)
 	log.Printf("📊 Schema Management (admin only):")
 	log.Printf("   Regenerate:    POST %s://%s/api/v1/schema/regenerate (admin)", protocol, addr)
-	if s.tenantStore != nil {
+	if s.tenantsEnabled {
 		log.Printf("🏢 Tenant Management (multi-tenancy enabled):")
 		log.Printf("   List Tenants:  GET  %s://%s/api/v1/tenants (admin)", protocol, addr)
 		log.Printf("   Create Tenant: POST %s://%s/api/v1/tenants (admin)", protocol, addr)

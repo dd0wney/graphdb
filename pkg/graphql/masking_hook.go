@@ -2,7 +2,6 @@ package graphql
 
 import (
 	"context"
-	"errors"
 
 	"github.com/dd0wney/graphdb/pkg/masking"
 	"github.com/dd0wney/graphdb/pkg/storage"
@@ -19,8 +18,9 @@ import (
 // CLI builds, tests, or schema variants that aren't on the production
 // API path). All resolver hook sites tolerate nil deps gracefully.
 type MaskingDeps struct {
-	Store  *masking.PolicyStore
-	Masker *masking.Masker
+	// Registry gives the policy to a context that carries no request state.
+	Registry *tenant.Registry
+	Masker   *masking.Masker
 }
 
 // applyMaskingPolicyForGraphQL is the GraphQL-side twin of the REST
@@ -28,37 +28,17 @@ type MaskingDeps struct {
 // iterating node.Properties / edge.Properties to ensure tenant-policy
 // masking is consistent across REST and GraphQL response surfaces.
 //
-// Behaviour matches the REST hook (F3 design doc §6):
-//
-//   - nil deps / nil store / nil masker / nil ctx → pass props through.
-//   - No tenant resolvable from ctx → pass props through (caller's
-//     responsibility to set tenant via middleware; without it, masking
-//     can't be tenant-correct).
-//   - No policy for this tenant → pass props through.
-//   - Internal store errors (other than ErrPolicyNotFound) → pass
-//     props through. Defense-in-depth: a misconfigured store must not
-//     break customer reads. The audit log surfaces the gap.
-//
-// Empty input is returned as-is; callers don't need to pre-check len.
+// It returns props unchanged without deps or a masker, without a tenant in ctx,
+// and for a tenant with no policy. On an error the resolver must fail.
 func applyMaskingPolicyForGraphQL(
 	ctx context.Context, deps *MaskingDeps, props map[string]storage.Value,
-) map[string]storage.Value {
-	if deps == nil || deps.Store == nil || deps.Masker == nil || ctx == nil {
-		return props
+) (map[string]storage.Value, error) {
+	if deps == nil || deps.Masker == nil || ctx == nil || len(props) == 0 {
+		return props, nil
 	}
-	if len(props) == 0 {
-		return props
-	}
-	tenantID, ok := tenant.FromContext(ctx)
-	if !ok || tenantID == "" {
-		return props
-	}
-	policy, err := deps.Store.Get(tenantID)
+	policy, err := tenant.MaskingPolicy(ctx, deps.Registry)
 	if err != nil {
-		if errors.Is(err, masking.ErrPolicyNotFound) {
-			return props
-		}
-		return props
+		return nil, err
 	}
-	return policy.ApplyToStorageValues(props, deps.Masker)
+	return policy.ApplyToStorageValues(props, deps.Masker), nil
 }

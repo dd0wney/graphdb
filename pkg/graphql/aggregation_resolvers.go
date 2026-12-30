@@ -46,7 +46,10 @@ func createNodeAggregateResolver(gs *storage.GraphStorage, label string, deps *M
 				// properties. Masked numeric properties become
 				// TypeString and naturally fall out of the numeric
 				// branches below (no contribution to sum/min/max/avg).
-				maskedProps := applyMaskingPolicyForGraphQL(p.Context, deps, node.Properties)
+				maskedProps, err := applyMaskingPolicyForGraphQL(p.Context, deps, node.Properties)
+				if err != nil {
+					return nil, err
+				}
 				for key, value := range maskedProps {
 					var numValue float64
 					var isNumeric bool

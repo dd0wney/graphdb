@@ -22,12 +22,10 @@ var ErrPolicyNotFound = errors.New("masking policy not found for tenant")
 //
 // A nil or empty Policy is equivalent to "no masking" — the property
 // flows through verbatim. This is deliberate: the default for a tenant
-// with no policy set is the pre-F3 behaviour (everything visible),
-// matching the design doc §3 Decision 4's "policies are lost on restart"
-// caveat (in-memory PolicyStore — a restart resets every tenant to "no
-// policy" until they re-POST).
+// with no policy set is the pre-F3 behaviour (everything visible). The
+// tenant.Registry saves the policies, so a restart keeps them.
 type Policy struct {
-	// TenantID is the tenant this policy applies to. PolicyStore keys
+	// TenantID is the tenant this policy applies to. tenant.Registry keys
 	// by tenant; this is the storage key duplicated in the value for
 	// API-response convenience.
 	TenantID string `json:"tenant_id"`
@@ -49,9 +47,8 @@ type Policy struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// Clone returns a deep copy of the Policy. PolicyStore uses this to
-// hand out snapshots that callers can mutate without affecting the
-// store's authoritative copy.
+// Clone returns a deep copy of the Policy. tenant.Registry uses this to
+// hand out copies that callers can mutate without affecting its own.
 func (p *Policy) Clone() *Policy {
 	if p == nil {
 		return nil

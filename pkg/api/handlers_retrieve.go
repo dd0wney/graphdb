@@ -108,12 +108,17 @@ func (s *Server) handleRetrieve(w http.ResponseWriter, r *http.Request) {
 	// Build retrieval.Options. Pointer-typed coefficients let the
 	// caller pin to zero ("LSA only", "graph signal only") without
 	// having that read as "use the default."
+	policy, err := s.tenantMaskingPolicy(r.Context())
+	if err != nil {
+		s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "read masking policy"))
+		return
+	}
 	opts := retrieval.Options{
 		K:         req.K,
 		MaxTokens: req.MaxTokens,
 		MaxHops:   req.MaxHops,
 		Labels:    req.Labels,
-		Policy:    s.tenantMaskingPolicy(r.Context()),
+		Policy:    policy,
 		Masker:    s.masker,
 	}
 	if req.Alpha != nil {

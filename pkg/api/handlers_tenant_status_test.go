@@ -139,8 +139,8 @@ func TestPolicyForAnUnknownTenantIsRefused(t *testing.T) {
 	h.want(http.StatusNotFound, "GET", "/v1/compliance/masking-policy/acme", "", "")
 }
 
-// TENANT_ENABLED=false leaves no store to look the target tenant up in.
-func TestPolicyWithoutATenantStore(t *testing.T) {
+// TENANT_ENABLED=false does not look the target tenant up.
+func TestPolicyWithoutTenants(t *testing.T) {
 	t.Setenv("TENANT_ENABLED", "false")
 	h := newStatusHarness(t)
 	h.want(http.StatusOK, "POST", "/v1/compliance/masking-policy", `{"properties":{"ssn":"full"}}`, "acme")

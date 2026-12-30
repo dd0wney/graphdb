@@ -65,7 +65,7 @@ type TenantUsageResponse struct {
 
 // handleCreateTenant handles POST /tenants (admin only)
 func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -109,12 +109,8 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		Metadata:    req.Metadata,
 	}
 
-	if err := s.tenantStore.Create(t); err != nil {
-		if errors.Is(err, tenant.ErrTenantExists) {
-			s.respondError(w, http.StatusConflict, err.Error())
-			return
-		}
-		s.respondError(w, http.StatusBadRequest, err.Error())
+	if err := s.registry.Create(t); err != nil {
+		s.respondTenantChangeError(w, err)
 		return
 	}
 
@@ -131,19 +127,18 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		UserAgent:    r.UserAgent(),
 	})
 
-	// Create() populates CreatedAt/UpdatedAt on the input pointer (see
-	// pkg/tenant/store.go), so t already has the timestamps for the response.
+	// Create puts the stored record into t, with its timestamps.
 	s.respondJSON(w, http.StatusCreated, tenantToResponse(t))
 }
 
 // handleListTenants handles GET /tenants (admin only)
 func (s *Server) handleListTenants(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
 
-	tenants := s.tenantStore.List()
+	tenants := s.registry.State().List()
 
 	response := TenantListResponse{
 		Tenants: make([]TenantResponse, 0, len(tenants)),
@@ -159,7 +154,7 @@ func (s *Server) handleListTenants(w http.ResponseWriter, r *http.Request) {
 
 // handleGetTenant handles GET /tenants/{id}
 func (s *Server) handleGetTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -190,7 +185,7 @@ func (s *Server) handleGetTenant(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	t, err := s.tenantStore.Get(tenantID)
+	t, err := s.registry.State().Get(tenantID)
 	if err != nil {
 		s.respondError(w, http.StatusNotFound, "Tenant not found")
 		return
@@ -201,7 +196,7 @@ func (s *Server) handleGetTenant(w http.ResponseWriter, r *http.Request) {
 
 // handleUpdateTenant handles PUT /tenants/{id} (admin only)
 func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -223,39 +218,25 @@ func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get existing tenant
-	existing, err := s.tenantStore.Get(tenantID)
+	// The change runs under the lock of the registry, so a suspend that
+	// arrives at the same time is kept.
+	updated, err := s.registry.Update(tenantID, func(t *tenant.Tenant) error {
+		if req.Name != "" {
+			t.Name = req.Name
+		}
+		if req.Description != "" {
+			t.Description = req.Description
+		}
+		if req.Quota != nil {
+			t.Quota = req.Quota
+		}
+		if req.Metadata != nil {
+			t.Metadata = req.Metadata
+		}
+		return nil
+	})
 	if err != nil {
-		s.respondError(w, http.StatusNotFound, "Tenant not found")
-		return
-	}
-
-	// Change a copy: other requests read the stored record without a lock.
-	changed := *existing
-	// No status in the copy: Update then keeps the stored one, also when a
-	// suspend arrived after the Get.
-	changed.Status = ""
-	if req.Name != "" {
-		changed.Name = req.Name
-	}
-	if req.Description != "" {
-		changed.Description = req.Description
-	}
-	if req.Quota != nil {
-		changed.Quota = req.Quota
-	}
-	if req.Metadata != nil {
-		changed.Metadata = req.Metadata
-	}
-
-	if err := s.tenantStore.Update(&changed); err != nil {
 		s.respondTenantChangeError(w, err)
-		return
-	}
-
-	updated, err := s.tenantStore.Get(tenantID)
-	if err != nil {
-		s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "read updated tenant"))
 		return
 	}
 
@@ -277,7 +258,7 @@ func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteTenant handles DELETE /tenants/{id} (admin only)
 func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -301,7 +282,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, http.StatusForbidden, "cannot delete default tenant")
 		return
 	}
-	if _, err := s.tenantStore.Get(tenantID); err != nil {
+	if _, err := s.registry.State().Get(tenantID); err != nil {
 		s.respondError(w, http.StatusNotFound, "Tenant not found")
 		return
 	}
@@ -367,10 +348,9 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Mark the tenant record deleted (authoritative soft-delete; idempotent).
-	if err := s.tenantStore.Delete(tenantID); err != nil {
-		// Already guarded for default/missing above, so this is unexpected.
-		s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "delete tenant record"))
+	// 4. Save the final record and remove the masking policy (idempotent).
+	if _, err := s.registry.FinishDelete(tenantID); err != nil {
+		s.respondTenantChangeError(w, err)
 		return
 	}
 
@@ -407,7 +387,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 
 // handleGetTenantUsage handles GET /tenants/{id}/usage
 func (s *Server) handleGetTenantUsage(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -439,14 +419,14 @@ func (s *Server) handleGetTenantUsage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get tenant to check it exists and get quota
-	t, err := s.tenantStore.Get(tenantID)
+	t, err := s.registry.State().Get(tenantID)
 	if err != nil {
 		s.respondError(w, http.StatusNotFound, "Tenant not found")
 		return
 	}
 
 	// Get usage
-	usage, err := s.tenantStore.GetUsage(tenantID)
+	usage, err := s.registry.GetUsage(tenantID)
 	if err != nil {
 		s.respondError(w, http.StatusNotFound, "Usage data not found")
 		return
@@ -469,7 +449,7 @@ func (s *Server) handleGetTenantUsage(w http.ResponseWriter, r *http.Request) {
 
 // handleSuspendTenant handles POST /tenants/{id}/suspend (admin only)
 func (s *Server) handleSuspendTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -490,7 +470,7 @@ func (s *Server) handleSuspendTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.tenantStore.Suspend(tenantID); err != nil {
+	if err := s.registry.Suspend(tenantID); err != nil {
 		s.respondTenantChangeError(w, err)
 		return
 	}
@@ -517,7 +497,7 @@ func (s *Server) handleSuspendTenant(w http.ResponseWriter, r *http.Request) {
 
 // handleActivateTenant handles POST /tenants/{id}/activate (admin only)
 func (s *Server) handleActivateTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -538,7 +518,7 @@ func (s *Server) handleActivateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.tenantStore.Activate(tenantID); err != nil {
+	if err := s.registry.Activate(tenantID); err != nil {
 		s.respondTenantChangeError(w, err)
 		return
 	}
@@ -563,15 +543,19 @@ func (s *Server) handleActivateTenant(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// respondTenantChangeError answers for a change that the tenant store refused.
+// respondTenantChangeError answers an error of a registry change. Only an
+// error with a fixed text reaches the client: the error of a failed save holds
+// the path of the data directory and the text of the file system.
 func (s *Server) respondTenantChangeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, tenant.ErrTenantNotFound):
 		s.respondError(w, http.StatusNotFound, "Tenant not found")
-	case errors.Is(err, tenant.ErrTenantDeleted):
+	case errors.Is(err, tenant.ErrTenantDeleted), errors.Is(err, tenant.ErrTenantExists):
 		s.respondError(w, http.StatusConflict, err.Error())
-	default:
+	case errors.Is(err, tenant.ErrInvalidTenantID), errors.Is(err, tenant.ErrInvalidTenantName):
 		s.respondError(w, http.StatusBadRequest, err.Error())
+	default:
+		s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "save tenant change"))
 	}
 }
 
