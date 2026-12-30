@@ -16,6 +16,17 @@ const (
 	StrategyNone     MaskingStrategy = "none"     // No masking
 )
 
+// Valid reports that the Masker knows s. A boundary that accepts a policy must
+// refuse each other value: the Masker uses StrategyPartial for a strategy that
+// it does not know, which can show more than the policy permits.
+func (s MaskingStrategy) Valid() bool {
+	switch s {
+	case StrategyFull, StrategyPartial, StrategyHash, StrategyRedact, StrategyTokenize, StrategyNone:
+		return true
+	}
+	return false
+}
+
 // FieldType represents the type of sensitive data
 type FieldType string
 

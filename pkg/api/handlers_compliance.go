@@ -141,19 +141,6 @@ type maskingPolicyRequest struct {
 	AutoDetect bool                               `json:"auto_detect"`
 }
 
-// validMaskingStrategies is the allow-list for incoming policy
-// strategies. We validate at the request boundary rather than rely
-// on Masker's "unknown → maskPartial" default so operators get a
-// clear 400 on typos.
-var validMaskingStrategies = map[masking.MaskingStrategy]bool{
-	masking.StrategyFull:     true,
-	masking.StrategyPartial:  true,
-	masking.StrategyHash:     true,
-	masking.StrategyRedact:   true,
-	masking.StrategyTokenize: true,
-	masking.StrategyNone:     true,
-}
-
 // handleComplianceMaskingPolicySet serves POST
 // /v1/compliance/masking-policy. Sets or replaces the masking policy
 // for a tenant. Per design doc §3 Decision 1c / §4 PR-3:
@@ -207,7 +194,7 @@ func (s *Server) handleComplianceMaskingPolicySet(w http.ResponseWriter, r *http
 	// Validate strategies before we Set, so an operator with a typo
 	// gets a clear 400 with the bad name rather than silent fallback.
 	for propName, strategy := range req.Properties {
-		if !validMaskingStrategies[strategy] {
+		if !strategy.Valid() {
 			s.respondError(w, http.StatusBadRequest,
 				"Invalid masking strategy for property "+propName+": "+string(strategy))
 			return

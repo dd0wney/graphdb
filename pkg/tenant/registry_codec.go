@@ -85,6 +85,12 @@ func decodeState(content []byte) (*State, error) {
 		if p == nil {
 			return nil, damaged("a masking policy is null")
 		}
+		// An older server must not apply a strategy of a newer one.
+		for _, strategy := range p.Properties {
+			if !strategy.Valid() {
+				return nil, damaged("a masking policy has an unknown strategy")
+			}
+		}
 		s.policies[id] = &masking.Policy{
 			TenantID:   string(id),
 			Properties: p.Properties,

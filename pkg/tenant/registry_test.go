@@ -198,6 +198,44 @@ func TestDecodeState_Refuses(t *testing.T) {
 	}
 }
 
+// The masker uses "partial" for a strategy that it does not know, so a server
+// that reads one could show more than the policy permits.
+func TestDecodeState_RefusesAnUnknownMaskingStrategy(t *testing.T) {
+	for _, strategy := range []string{"secretstrategy", "", "Full"} {
+		content := `{"tenants":[],"masking_policies":{"acme":{"properties":{"secretproperty":"` +
+			strategy + `"},"auto_detect":false,"updated_at":"2026-12-30T00:00:00Z"}}}`
+		_, err := decodeState([]byte(content))
+		if !errors.Is(err, storage.ErrTenantDocumentDamaged) {
+			t.Errorf("strategy %q: decodeState = %v, want ErrTenantDocumentDamaged", strategy, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Errorf("strategy %q: the error text holds bytes of the file: %v", strategy, err)
+		}
+	}
+}
+
+func TestRegistry_SetPolicyRefusesAnUnknownStrategy(t *testing.T) {
+	store := &memStore{}
+	r := openRegistry(t, store)
+	mustSetPolicy(t, r, "acme", ssnPolicy())
+	content, writes := store.saved()
+
+	_, err := r.SetPolicy("acme", &masking.Policy{
+		Properties: map[string]masking.MaskingStrategy{"ssn": "secretstrategy"},
+	})
+	if !errors.Is(err, ErrNotSaved) {
+		t.Fatalf("SetPolicy = %v, want ErrNotSaved", err)
+	}
+	if after, n := store.saved(); after != content || n != writes {
+		t.Errorf("the document changed after %d writes: %s", n-writes, after)
+	}
+	policy, err := r.State().Policy("acme")
+	if err != nil || policy.Properties["ssn"] != masking.StrategyFull {
+		t.Errorf("the policy = %v, %v; want the old one", policy, err)
+	}
+}
+
 // The round trip uses the real storage, so it also checks that the hash of the
 // file fits after a restart.
 func TestRegistry_RoundTrip(t *testing.T) {
