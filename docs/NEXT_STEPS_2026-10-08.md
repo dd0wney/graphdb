@@ -44,6 +44,7 @@ the same PR as this file.
 | v1.14.0 | 2026-12-15 | Cypher follows openCypher for `RETURN ... LIMIT 0` (#789), `SKIP`/`LIMIT` repeats and order (#790) and null in `MERGE` and `CREATE` (#791), three Breaking changes; a `vector.similarity` query fails on an unreadable record (#788); `query.Query.Limit` is `*int`. Tag on `4b92eec`, documents #793 |
 | v1.15.0 | 2026-12-24 | A Cypher string literal keeps text that is not ASCII (#797); an aggregate takes any expression as its argument (#796); two Breaking changes. Tag on `e80fb79`, documents #799 |
 | v1.16.0 | 2026-12-24 | REST stores a string in full, and a node or edge that replay cannot read is refused (#802); `POST /query` keeps white space and ends a `//` comment at its line (#800); two Breaking changes. Tag on `ab06b3a`, documents #804 |
+| v1.16.1 | 2026-12-30 | Security patch from `release/v1.16.x` (#809, on `main` as #810): a masking policy covers `POST /query` columns, search text and GraphQL edge properties, and `tokenize` no longer crashes the server (GHSA-p4rc-4hq9-4662, medium). Tag on `31ff2c9` |
 
 A new embedding consumer, `oit-cyber/mapper` (session `mapper-6b`), drove most of the 2026-10-08
 findings. It pins v1.6.0 and moves to v1.7.0 next.
@@ -65,13 +66,13 @@ or spec before code; **S** a spike.
 2. `v1.4-cypher-with-undefined-variable` (seeded in #663) — `WITH` binds `nil` for an undefined
    variable (`pkg/query/executor.go`), so a misspelled name after `WITH` writes or matches nothing
    with no error.
-3. `v1.4-query-sanitizer-skip-literals`, `v1.4-traverse-truncation-header-alias` — Ulysses asks. The
-   white-space half of the first is done (#800, released in v1.16.0). The other half, a refused pattern such as
-   `file:` inside a literal, needs the user's decision.
-3a. `v1.4-cypher-anonymous-start-node-no-rows` — a silent wrong answer in common Cypher:
-   `MATCH ()-[r]->() RETURN r` gives 0 rows, because `matchPath` (`pkg/query/match_path.go`) looks
-   the start node up by its variable and an unnamed node has none. Measured again on 2026-12-24;
-   an unnamed end node is correct. **Take this first in the track.**
+3. `v1.4-traverse-truncation-header-alias` — a Ulysses ask. The other ask,
+   ~~`v1.4-query-sanitizer-skip-literals`~~, is ✅ **DONE 2026-12-30** (white space #800 in v1.16.0,
+   refused patterns inside a literal #808). The filter still refuses a correct query with such a pattern
+   outside a literal, for example `MATCH (file:File)`: `v1.4-query-filter-refuses-correct-queries`.
+3a. ~~`v1.4-cypher-anonymous-start-node-no-rows`~~ ✅ **DONE 2026-12-30 (#807)** — a path whose first
+   node has no variable matched nothing, and a `MERGE` of one wrote a duplicate on every run. Breaking,
+   not released yet.
 4. `v1.4-cypher-merge-update-errors` — `_ =` in `pkg/query/physical_ops_mutate.go`, which only the
    unused `planner.go` reaches. Dead-code hygiene, not a live defect.
 5. `v2.0-cypher-plain-delete-refuses-attached-node` — the v2.0 half of the #655 deprecation.
@@ -140,6 +141,8 @@ or spec before code; **S** a spike.
    record above 64 MiB that replay refuses, and a crash then lost it and every later write. Such a
    write is now refused (`storage.ErrRecordTooLarge`, 413). The HTML escaping of REST text is a
    separate, open decision: `v1.4-rest-property-encoding-rule`.
+12. `v1.4-server-log-holds-stored-value` — the error of a failed `CALL algo.*` query prints its argument,
+   so a stored value can reach the server log. The HTTP answer does not have it.
 
 ### Track W — WAL throughput and memory
 
@@ -262,7 +265,7 @@ and each confirmed in the code at `ab06b3a`. The first three give a wrong answer
 item 2~~ (#721) → ~~release v1.12.0~~ (2026-11-07) → ~~release v1.12.1~~ (2026-11-14) → ~~Track E
 item 5~~ (#779) → ~~release v1.13.0~~ (2026-11-30) → ~~release v1.13.1~~ (2026-12-15) → ~~release v1.14.0~~
 (2026-12-15) → ~~release v1.15.0~~ (2026-12-24) → ~~release v1.16.0~~ (2026-12-24)
-→ Track C item 3a → Track G items 1–3
+→ ~~Track C item 3a~~ (#807) → ~~release v1.16.1~~ (2026-12-30) → Track G items 1–3
 → Track X item 1 → Track W.
 
 Parallel-safe at any time: the small Track S items and the Ulysses asks.
