@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func reopen(t *testing.T, dir string) *UserStore {
@@ -99,7 +100,12 @@ func TestUserStore_ActiveUser(t *testing.T) {
 	if err := s.RevokeUserTokens(user.ID); err != nil {
 		t.Fatalf("RevokeUserTokens: %v", err)
 	}
-	for generation, want := range map[int]error{0: ErrTokenRevoked, 1: nil, 2: ErrTokenRevoked} {
+	user, err = s.GetUserByID(user.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	present := user.TokenGeneration
+	for generation, want := range map[int]error{0: ErrTokenRevoked, present - 1: ErrTokenRevoked, present: nil, present + 1: ErrTokenRevoked} {
 		if _, err := s.ActiveUser(user.ID, generation); !errors.Is(err, want) {
 			t.Errorf("generation %d: %v, want %v", generation, err, want)
 		}
@@ -143,7 +149,82 @@ func TestUserStore_ReadersAndWriters(t *testing.T) {
 	}
 	wg.Wait()
 	got, err := reopen(t, dir).GetUserByID(user.ID)
-	if err != nil || got.TokenGeneration != writers*changes {
-		t.Errorf("after the restart: %+v, error %v, want generation %d", got, err, writers*changes)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if want, _ := s.GetUserByID(user.ID); *got != *want || got.TokenGeneration < writers*changes {
+		t.Errorf("after the restart: %+v, want %+v with a generation of %d or more", got, want, writers*changes)
+	}
+}
+
+// The provider decides when it changes the role. In between, the decision of an
+// administrator here counts, and a login must not take it back.
+func TestUserStore_TheLastChangeOfAnOIDCRoleCounts(t *testing.T) {
+	dir := t.TempDir()
+	s := reopen(t, dir)
+	login := func(role string) *User {
+		t.Helper()
+		s = reopen(t, dir) // each step also survives a restart
+		user, _, err := s.CreateOrUpdateOIDCUser(&OIDCUserInfo{Subject: "sub-1", Issuer: "https://idp", PreferredUsername: "kim", Role: role}, 100)
+		if err != nil {
+			t.Fatalf("login as %s: %v", role, err)
+		}
+		return user
+	}
+	admin := login(RoleAdmin)
+	viewer := login(RoleViewer)
+	if viewer.Role != RoleViewer {
+		t.Errorf("the provider made the user a viewer, and the role is %s", viewer.Role)
+	}
+	if viewer.TokenGeneration == admin.TokenGeneration {
+		t.Error("the tokens with the old role are still valid")
+	}
+	if err := s.UpdateUserRole(viewer.ID, RoleEditor); err != nil {
+		t.Fatalf("UpdateUserRole: %v", err)
+	}
+	if user := login(RoleViewer); user.Role != RoleEditor {
+		t.Errorf("a login with no change at the provider set the role to %s, want editor", user.Role)
+	}
+	if user := login(RoleAdmin); user.Role != RoleAdmin {
+		t.Errorf("the provider made the user an administrator, and the role is %s", user.Role)
+	}
+	if err := s.UpdateUserRole(viewer.ID, RoleViewer); err != nil {
+		t.Fatalf("UpdateUserRole: %v", err)
+	}
+	if user := login(RoleAdmin); user.Role != RoleViewer {
+		t.Errorf("a login gave the role back that an administrator removed: %s", user.Role)
+	}
+}
+
+// After a restore the generation is lower again. A second revocation must not
+// reach a value that a token from before the restore has.
+func TestUserStore_ARevocationAfterARestore(t *testing.T) {
+	dir := t.TempDir()
+	s := reopen(t, dir)
+	user, err := s.CreateUser("kim", "a-long-password", RoleViewer)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	backup, err := os.ReadFile(filepath.Join(dir, usersFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeUserTokens(user.ID); err != nil {
+		t.Fatalf("RevokeUserTokens: %v", err)
+	}
+	afterFirst, err := s.GetUserByID(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, usersFileName), backup, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond) // the generation has a step of one second
+	s = reopen(t, dir)
+	if err := s.RevokeUserTokens(user.ID); err != nil {
+		t.Fatalf("RevokeUserTokens: %v", err)
+	}
+	if _, err := s.ActiveUser(user.ID, afterFirst.TokenGeneration); !errors.Is(err, ErrTokenRevoked) {
+		t.Errorf("a token from before the restore: %v, want ErrTokenRevoked", err)
 	}
 }

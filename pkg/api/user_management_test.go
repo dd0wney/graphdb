@@ -121,8 +121,15 @@ func TestUserPassword_TheRouteChangesIt(t *testing.T) {
 	if access, _ := r.login("kim", umOldPassword); access != "" {
 		t.Error("the old password still works")
 	}
-	if access, _ := r.login("kim", umNewPassword); access == "" {
+	access, refresh := r.login("kim", umNewPassword)
+	if access == "" {
 		t.Error("the new password does not work")
+	}
+	if code, _ := r.send(access, http.MethodGet, "/nodes", nil); code != http.StatusOK {
+		t.Errorf("the access token of the new login = %d, want 200", code)
+	}
+	if code, _ := r.send("", http.MethodPost, "/auth/refresh", map[string]string{"refresh_token": refresh}); code != http.StatusOK {
+		t.Errorf("the refresh token of the new login = %d, want 200", code)
 	}
 }
 
@@ -277,5 +284,88 @@ func TestUserChanges_FailedSave(t *testing.T) {
 	r.restart()
 	if access, _ := r.login("kim", umOldPassword); access != "" {
 		t.Error("the repeated delete did not reach the file")
+	}
+}
+
+// The revocation takes effect in the running server also when the save fails.
+// The answer must then not be a success, because a restart brings the key back.
+func TestAPIKeyRevocation_FailedSave(t *testing.T) {
+	r := newUserRig(t)
+	code, out := r.send(r.admin, http.MethodPost, "/api/v1/apikeys", map[string]any{"name": "k", "permissions": []string{"read"}})
+	id, _ := out["id"].(string)
+	key, _ := out["key"].(string)
+	if code != http.StatusCreated || id == "" || key == "" {
+		t.Fatalf("create a key: %d %v", code, out)
+	}
+	status := func() int {
+		req := httptest.NewRequest(http.MethodGet, "/nodes", nil)
+		req.Header.Set("X-API-Key", key)
+		rec := httptest.NewRecorder()
+		r.handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if got := status(); got != http.StatusOK {
+		t.Fatalf("the key before the revocation = %d", got)
+	}
+	block := filepath.Join(r.dir, "auth", "apikeys.json.tmp")
+	if err := os.MkdirAll(filepath.Join(block, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.must(http.StatusInternalServerError, http.MethodDelete, "/api/v1/apikeys/"+id, nil)
+	if got := status(); got != http.StatusUnauthorized {
+		t.Errorf("the key after the failed save = %d, want 401", got)
+	}
+	if err := os.RemoveAll(block); err != nil {
+		t.Fatal(err)
+	}
+	r.must(http.StatusOK, http.MethodDelete, "/api/v1/apikeys/"+id, nil)
+	r.restart()
+	if got := status(); got != http.StatusUnauthorized {
+		t.Errorf("the key after the restart = %d, want 401", got)
+	}
+}
+
+// A start with an empty list would write over the damaged file and lose every
+// user or every key.
+func TestStart_RefusesADamagedAuthFile(t *testing.T) {
+	for _, name := range []string{"users.json", "apikeys.json"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("ADMIN_PASSWORD", umAdminPassword)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "auth", name)
+			damaged := []byte(`[{"id":"u1","username":"ki`)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, damaged, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			graph, err := storage.NewGraphStorage(filepath.Join(dir, "graph"))
+			if err != nil {
+				t.Fatalf("NewGraphStorage: %v", err)
+			}
+			defer func() { _ = graph.Close() }()
+			if _, err := NewServerWithDataDir(graph, 0, dir); err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("the start returned %v, want an error that names %s", err, name)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, damaged) {
+				t.Errorf("the start changed the damaged file to %q (error %v)", got, err)
+			}
+		})
+	}
+}
+
+func TestUserChanges_WithoutADataDirectory(t *testing.T) {
+	graph, err := storage.NewGraphStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewGraphStorage: %v", err)
+	}
+	defer func() { _ = graph.Close() }()
+	srv, err := NewServerWithDataDir(graph, 0, "")
+	if err != nil {
+		t.Fatalf("NewServerWithDataDir: %v", err)
+	}
+	if _, err := srv.userStore.CreateUser("kim", umOldPassword, auth.RoleViewer); err != nil {
+		t.Errorf("CreateUser in memory only: %v", err)
 	}
 }

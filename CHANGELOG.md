@@ -62,9 +62,14 @@ and no record gets 403, and the start logs its ID.
 
   **After the upgrade:** examine the list of users (`GET /api/users`), and delete each user that must not be
   there. Then repeat each password change, role change and token revocation of the past.
-- **A user change is now saved before it takes effect.** If the save fails, the answer is 500 and nothing
-  changed. The file `users.json` now also keeps the token generation and the OIDC link of a user. Before, an
-  OIDC user could get a second account after a restart.
+- **A user change is now saved before it takes effect.** If the save fails, the answer is 500, and the change
+  has no effect in the running server. Send the request again until it succeeds: if the disk failed at the
+  last step, a restart can show the change. A failed save of an API key revocation also answers 500 now.
+- **An OIDC user is the same user after a restart.** Before, the next login could make a second account. The
+  last change of the role counts: a lower role at the identity provider now applies at the next login, and a
+  login no longer takes back the role that an administrator set here.
+- **The server does not start when it cannot read `auth/users.json` or `auth/apikeys.json`.** Before, it
+  started with an empty list, and the next save wrote over the file.
 - **`graphdb-admin mint-token` has a new flag, `--data`.** It reads the ID and the token generation of the
   user from the data directory. A token without the ID of a real user no longer works on `/api/users`.
 

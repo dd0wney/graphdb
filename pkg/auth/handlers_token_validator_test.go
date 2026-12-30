@@ -149,8 +149,8 @@ func TestUserManagementHandler_RevokeTokensEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUserByID: %v", err)
 	}
-	if after.TokenGeneration != genBefore+1 {
-		t.Fatalf("TokenGeneration = %d, want %d (revoke must bump it)", after.TokenGeneration, genBefore+1)
+	if after.TokenGeneration <= genBefore {
+		t.Fatalf("TokenGeneration = %d, want more than %d (revoke must bump it)", after.TokenGeneration, genBefore)
 	}
 
 	if code := post("/api/users/missing-user/revoke-tokens"); code != http.StatusNotFound {

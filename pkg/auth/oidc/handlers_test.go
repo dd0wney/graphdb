@@ -421,6 +421,48 @@ func TestOIDCHandler_Token_Success(t *testing.T) {
 	}
 }
 
+// A user whose tokens were revoked gets tokens that work at the next login.
+func TestOIDCHandler_Token_AfterARevocation(t *testing.T) {
+	idpServer, keyPair := setupTestOIDCProvider(t)
+	defer idpServer.Close()
+	handler := setupTestHandler(t, idpServer, keyPair)
+	now := time.Now().Unix()
+	body := `{"id_token":"` + createSignedToken(keyPair, map[string]any{
+		"iss": idpServer.URL, "sub": "user-1", "aud": "test-client-id", "exp": now + 3600, "iat": now,
+	}) + `"}`
+	login := func() LoginResponse {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/auth/oidc/token", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		var out LoginResponse
+		if err := json.NewDecoder(w.Body).Decode(&out); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("login = %d, error %v", w.Code, err)
+		}
+		return out
+	}
+	generation := func(refreshToken string) int {
+		t.Helper()
+		claims, err := handler.jwtManager.ValidateRefreshTokenClaims(refreshToken)
+		if err != nil {
+			t.Fatalf("ValidateRefreshTokenClaims: %v", err)
+		}
+		return claims.TokenGeneration
+	}
+
+	first := login()
+	if err := handler.userStore.RevokeUserTokens(first.User.ID); err != nil {
+		t.Fatalf("RevokeUserTokens: %v", err)
+	}
+	if _, err := handler.userStore.ActiveUser(first.User.ID, generation(first.RefreshToken)); err == nil {
+		t.Error("the refresh token from before the revocation is valid")
+	}
+	if _, err := handler.userStore.ActiveUser(first.User.ID, generation(login().RefreshToken)); err != nil {
+		t.Errorf("the refresh token of the new login: %v", err)
+	}
+}
+
 func TestOIDCHandler_Token_InvalidToken(t *testing.T) {
 	idpServer, keyPair := setupTestOIDCProvider(t)
 	defer idpServer.Close()
