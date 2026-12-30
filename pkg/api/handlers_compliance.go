@@ -141,19 +141,6 @@ type maskingPolicyRequest struct {
 	AutoDetect bool                               `json:"auto_detect"`
 }
 
-// validMaskingStrategies is the allow-list for incoming policy
-// strategies. We validate at the request boundary rather than rely
-// on Masker's "unknown → maskPartial" default so operators get a
-// clear 400 on typos.
-var validMaskingStrategies = map[masking.MaskingStrategy]bool{
-	masking.StrategyFull:     true,
-	masking.StrategyPartial:  true,
-	masking.StrategyHash:     true,
-	masking.StrategyRedact:   true,
-	masking.StrategyTokenize: true,
-	masking.StrategyNone:     true,
-}
-
 // handleComplianceMaskingPolicySet serves POST
 // /v1/compliance/masking-policy. Sets or replaces the masking policy
 // for a tenant. Per design doc §3 Decision 1c / §4 PR-3:
@@ -186,8 +173,8 @@ func (s *Server) handleComplianceMaskingPolicySet(w http.ResponseWriter, r *http
 	// The route does not check the status for an administrator, so check here
 	// that the target exists. A policy under a mistyped ID would protect
 	// nothing, and the caller would not know.
-	if s.tenantStore != nil {
-		target, err := s.tenantStore.Get(tenantID)
+	if s.tenantsEnabled {
+		target, err := s.registry.State().Get(tenantID)
 		if err != nil {
 			s.respondError(w, http.StatusForbidden, "Tenant not found or inactive")
 			return
@@ -207,7 +194,7 @@ func (s *Server) handleComplianceMaskingPolicySet(w http.ResponseWriter, r *http
 	// Validate strategies before we Set, so an operator with a typo
 	// gets a clear 400 with the bad name rather than silent fallback.
 	for propName, strategy := range req.Properties {
-		if !validMaskingStrategies[strategy] {
+		if !strategy.Valid() {
 			s.respondError(w, http.StatusBadRequest,
 				"Invalid masking strategy for property "+propName+": "+string(strategy))
 			return
@@ -218,16 +205,13 @@ func (s *Server) handleComplianceMaskingPolicySet(w http.ResponseWriter, r *http
 		Properties: req.Properties,
 		AutoDetect: req.AutoDetect,
 	}
-	s.maskingPolicyStore.Set(tenantID, policy)
-
-	// Audit trail: who changed which tenant's masking policy. Read
-	// back the stored policy to surface the server-stamped UpdatedAt
-	// in the response body. The Get cannot return ErrPolicyNotFound
-	// because we just Set it on the line above; ignore the error.
-	stored, _ := s.maskingPolicyStore.Get(tenantID) //nolint:errcheck // Set above guarantees presence
-	if stored == nil {
-		stored = &masking.Policy{TenantID: tenantID}
+	stored, err := s.registry.SetPolicy(tenantID, policy)
+	if err != nil {
+		s.respondTenantChangeError(w, r, policyEvent(tenantID, audit.ActionUpdate), err)
+		return
 	}
+
+	// Audit trail: who changed which tenant's masking policy.
 	s.logAuditEvent(&audit.Event{
 		TenantID:     tenantID,
 		UserID:       claims.UserID,
@@ -291,7 +275,7 @@ func (s *Server) handleComplianceMaskingPolicyGet(w http.ResponseWriter, r *http
 		}
 	}
 
-	policy, err := s.maskingPolicyStore.Get(pathTenant)
+	policy, err := s.registry.State().Policy(pathTenant)
 	if err != nil {
 		if errors.Is(err, masking.ErrPolicyNotFound) {
 			s.respondError(w, http.StatusNotFound, "No masking policy set for this tenant")

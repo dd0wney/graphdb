@@ -65,7 +65,10 @@ func createEdgeType(deps *MaskingDeps) *graphql.Object {
 				Type: graphql.String,
 				Resolve: func(p graphql.ResolveParams) (any, error) {
 					if edge, ok := p.Source.(*storage.Edge); ok {
-						maskedProps := applyMaskingPolicyForGraphQL(p.Context, deps, edge.Properties)
+						maskedProps, err := applyMaskingPolicyForGraphQL(p.Context, deps, edge.Properties)
+						if err != nil {
+							return nil, err
+						}
 						b, err := json.Marshal(storage.PropertiesToJSON(maskedProps))
 						if err != nil {
 							return nil, fmt.Errorf("marshal edge properties: %w", err)
@@ -113,7 +116,10 @@ func createNodeTypeWithEdges(label string, edgeType *graphql.Object, gs *storage
 				Resolve: func(p graphql.ResolveParams) (any, error) {
 					if node, ok := p.Source.(*storage.Node); ok {
 						// F3 masking hook (design doc §3 Decision 3).
-						maskedProps := applyMaskingPolicyForGraphQL(p.Context, deps, node.Properties)
+						maskedProps, err := applyMaskingPolicyForGraphQL(p.Context, deps, node.Properties)
+						if err != nil {
+							return nil, err
+						}
 						b, err := json.Marshal(storage.PropertiesToJSON(maskedProps))
 						if err != nil {
 							return nil, fmt.Errorf("marshal node properties: %w", err)

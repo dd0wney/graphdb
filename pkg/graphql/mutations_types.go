@@ -43,7 +43,10 @@ func createGenericNodeType(deps *MaskingDeps) *graphql.Object {
 					if node, ok := p.Source.(*storage.Node); ok {
 						// F3 masking hook: mutation responses respect
 						// the same per-tenant policy as reads.
-						maskedProps := applyMaskingPolicyForGraphQL(p.Context, deps, node.Properties)
+						maskedProps, err := applyMaskingPolicyForGraphQL(p.Context, deps, node.Properties)
+						if err != nil {
+							return nil, err
+						}
 						b, err := json.Marshal(storage.PropertiesToJSON(maskedProps))
 						if err != nil {
 							return nil, fmt.Errorf("marshal node properties: %w", err)

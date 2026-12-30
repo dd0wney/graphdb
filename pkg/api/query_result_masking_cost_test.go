@@ -16,7 +16,9 @@ import (
 // column and not one time for each row: a viewer chooses both numbers.
 func TestMaskResultRows_CostDoesNotGrowWithTheProperties(t *testing.T) {
 	server, _ := newMaskedQueryServer(t)
-	server.maskingPolicyStore.Set("tenant-a", &masking.Policy{AutoDetect: true})
+	if _, err := server.registry.SetPolicy("tenant-a", &masking.Policy{AutoDetect: true}); err != nil {
+		t.Fatalf("SetPolicy: %v", err)
+	}
 	ctx := tenant.WithTenant(t.Context(), "tenant-a")
 
 	measure := func(properties int) time.Duration {

@@ -16,8 +16,7 @@ func TestDeleteTenant_CascadesGraphData(t *testing.T) {
 	server, cleanup := setupTestServer(t)
 	defer cleanup()
 
-	server.tenantStore = tenant.NewTenantStore() // seeds "default"
-	if err := server.tenantStore.Create(&tenant.Tenant{ID: "t-del", Name: "t-del", Status: tenant.TenantStatusActive}); err != nil {
+	if err := server.registry.Create(&tenant.Tenant{ID: "t-del", Name: "t-del", Status: tenant.TenantStatusActive}); err != nil {
 		t.Fatalf("create tenant: %v", err)
 	}
 

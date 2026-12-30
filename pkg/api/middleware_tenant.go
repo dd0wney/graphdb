@@ -38,34 +38,28 @@ func (s *Server) withTenant(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		// Validate tenant exists AND is active (if tenant store is
-		// configured). GetActive — not Get — so a suspended or deleted
-		// tenant is rejected here rather than retaining access until its
-		// JWT expires (security audit H-1).
-		if s.tenantStore != nil {
-			_, err := s.tenantStore.GetActive(tenantID)
-			if err != nil {
-				// The default tenant is auto-created on first use, but
-				// only when it is genuinely absent — never resurrect a
-				// suspended/deleted default tenant by recreating it.
-				if tenantID == tenant.DefaultTenantID && errors.Is(err, tenant.ErrTenantNotFound) {
-					defaultTenant := &tenant.Tenant{
-						ID:     tenant.DefaultTenantID,
-						Name:   "Default Tenant",
-						Status: tenant.TenantStatusActive,
-					}
-					if createErr := s.tenantStore.Create(defaultTenant); createErr != nil {
-						log.Printf("Failed to auto-create default tenant: %v", createErr)
-					}
-				} else {
-					s.respondError(w, http.StatusForbidden, "Tenant not found or inactive")
-					return
-				}
-			}
+		// The same state gives the status and then the masking policy, so a
+		// delete in the middle of the request cannot remove the mask.
+		state := s.readState()
+		if s.tenantRefused(state, tenantID) {
+			s.respondError(w, http.StatusForbidden, "Tenant not found or inactive")
+			return
 		}
 
-		serveInTenant(w, r, next, tenantID)
+		s.serveInTenant(w, r, next, tenantID, state)
 	}
+}
+
+// tenantRefused reports that a tenant may not reach data. A suspended or
+// deleted tenant is rejected here rather than retaining access until its JWT
+// expires (security audit H-1). With TENANT_ENABLED=false a tenant needs no
+// record, but the setting must not open a tenant that was closed.
+func (s *Server) tenantRefused(state requestState, tenantID string) bool {
+	_, err := state.GetActive(tenantID)
+	if err == nil {
+		return false
+	}
+	return s.tenantsEnabled || !errors.Is(err, tenant.ErrTenantNotFound)
 }
 
 // withTenantForAdmin is withTenant without the status check for an
@@ -86,16 +80,22 @@ func (s *Server) withTenantForAdmin(next http.HandlerFunc) http.HandlerFunc {
 			s.respondError(w, http.StatusBadRequest, "Invalid tenant identifier")
 			return
 		}
-		serveInTenant(w, r, next, tenantID)
+		s.serveInTenant(w, r, next, tenantID, s.readState())
 	}
 }
 
-// serveInTenant injects the tenant into the context. It also writes into the
-// audit collector (if installed) so auditMiddleware can include TenantID in
-// emitted events — see middleware_audit_collector.go for the rationale.
-func serveInTenant(w http.ResponseWriter, r *http.Request, next http.HandlerFunc, tenantID string) {
-	ctx := tenant.WithTenant(r.Context(), tenantID)
+// serveInTenant injects the tenant and the state of this request into the
+// context. It also writes into the audit collector (if installed) so
+// auditMiddleware can include TenantID in emitted events — see middleware_audit_collector.go for the rationale.
+func (s *Server) serveInTenant(w http.ResponseWriter, r *http.Request, next http.HandlerFunc, tenantID string, state requestState) {
+	ctx := tenant.WithState(tenant.WithTenant(r.Context(), tenantID), state)
 	setAuditTenant(ctx, tenantID)
+	// Refuse before the handler runs when the policy cannot be read, so that
+	// such a request neither shows nor writes anything.
+	if _, err := tenant.MaskingPolicy(ctx, s.registry); err != nil {
+		s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "read masking policy"))
+		return
+	}
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
 
@@ -159,17 +159,9 @@ func (s *Server) requireTenant(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		// Verify tenant is active if store is configured
-		if s.tenantStore != nil {
-			t, err := s.tenantStore.Get(tenantID)
-			if err != nil {
-				s.respondError(w, http.StatusForbidden, "Tenant not found")
-				return
-			}
-			if t.Status != tenant.TenantStatusActive {
-				s.respondError(w, http.StatusForbidden, "Tenant is suspended or deleted")
-				return
-			}
+		if s.tenantRefused(s.readState(), tenantID) {
+			s.respondError(w, http.StatusForbidden, "Tenant not found or inactive")
+			return
 		}
 
 		next.ServeHTTP(w, r)

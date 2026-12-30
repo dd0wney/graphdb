@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log"
 	"slices"
 
 	"github.com/dd0wney/graphdb/pkg/masking"
@@ -19,7 +20,11 @@ import (
 // rows must belong to the caller, as the result of decodeResultRows does: the
 // masked values replace the old ones in place.
 func (s *Server) maskResultRows(ctx context.Context, q *query.Query, columns []string, rows []map[string]any) []map[string]any {
-	policy := s.tenantMaskingPolicy(ctx)
+	policy, err := s.tenantMaskingPolicy(ctx)
+	if err != nil {
+		log.Printf("ERROR [masking]: rows withheld: %v", err)
+		return []map[string]any{}
+	}
 	if !policy.MasksAny() {
 		return rows
 	}

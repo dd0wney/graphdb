@@ -65,7 +65,7 @@ type TenantUsageResponse struct {
 
 // handleCreateTenant handles POST /tenants (admin only)
 func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -109,12 +109,8 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		Metadata:    req.Metadata,
 	}
 
-	if err := s.tenantStore.Create(t); err != nil {
-		if errors.Is(err, tenant.ErrTenantExists) {
-			s.respondError(w, http.StatusConflict, err.Error())
-			return
-		}
-		s.respondError(w, http.StatusBadRequest, err.Error())
+	if err := s.registry.Create(t); err != nil {
+		s.respondTenantChangeError(w, r, tenantEvent(t.ID, audit.ActionCreate), err)
 		return
 	}
 
@@ -131,19 +127,18 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		UserAgent:    r.UserAgent(),
 	})
 
-	// Create() populates CreatedAt/UpdatedAt on the input pointer (see
-	// pkg/tenant/store.go), so t already has the timestamps for the response.
+	// Create puts the stored record into t, with its timestamps.
 	s.respondJSON(w, http.StatusCreated, tenantToResponse(t))
 }
 
 // handleListTenants handles GET /tenants (admin only)
 func (s *Server) handleListTenants(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
 
-	tenants := s.tenantStore.List()
+	tenants := s.registry.State().List()
 
 	response := TenantListResponse{
 		Tenants: make([]TenantResponse, 0, len(tenants)),
@@ -159,7 +154,7 @@ func (s *Server) handleListTenants(w http.ResponseWriter, r *http.Request) {
 
 // handleGetTenant handles GET /tenants/{id}
 func (s *Server) handleGetTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -190,7 +185,7 @@ func (s *Server) handleGetTenant(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	t, err := s.tenantStore.Get(tenantID)
+	t, err := s.registry.State().Get(tenantID)
 	if err != nil {
 		s.respondError(w, http.StatusNotFound, "Tenant not found")
 		return
@@ -201,7 +196,7 @@ func (s *Server) handleGetTenant(w http.ResponseWriter, r *http.Request) {
 
 // handleUpdateTenant handles PUT /tenants/{id} (admin only)
 func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -223,39 +218,25 @@ func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get existing tenant
-	existing, err := s.tenantStore.Get(tenantID)
+	// The change runs under the lock of the registry, so a suspend that
+	// arrives at the same time is kept.
+	updated, err := s.registry.Update(tenantID, func(t *tenant.Tenant) error {
+		if req.Name != "" {
+			t.Name = req.Name
+		}
+		if req.Description != "" {
+			t.Description = req.Description
+		}
+		if req.Quota != nil {
+			t.Quota = req.Quota
+		}
+		if req.Metadata != nil {
+			t.Metadata = req.Metadata
+		}
+		return nil
+	})
 	if err != nil {
-		s.respondError(w, http.StatusNotFound, "Tenant not found")
-		return
-	}
-
-	// Change a copy: other requests read the stored record without a lock.
-	changed := *existing
-	// No status in the copy: Update then keeps the stored one, also when a
-	// suspend arrived after the Get.
-	changed.Status = ""
-	if req.Name != "" {
-		changed.Name = req.Name
-	}
-	if req.Description != "" {
-		changed.Description = req.Description
-	}
-	if req.Quota != nil {
-		changed.Quota = req.Quota
-	}
-	if req.Metadata != nil {
-		changed.Metadata = req.Metadata
-	}
-
-	if err := s.tenantStore.Update(&changed); err != nil {
-		s.respondTenantChangeError(w, err)
-		return
-	}
-
-	updated, err := s.tenantStore.Get(tenantID)
-	if err != nil {
-		s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "read updated tenant"))
+		s.respondTenantChangeError(w, r, tenantEvent(tenantID, audit.ActionUpdate), err)
 		return
 	}
 
@@ -277,7 +258,7 @@ func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteTenant handles DELETE /tenants/{id} (admin only)
 func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -295,18 +276,34 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 
 	// Guard BEFORE any cascade: the default tenant is undeletable, and a
 	// missing tenant is a 404 — don't cascade graph data for a non-tenant.
-	// (Cascade-before-record-delete is retry-safe: the record soft-delete is
-	// last, so a mid-cascade failure leaves the tenant re-deletable.)
 	if tenantID == tenant.DefaultTenantID {
 		s.respondError(w, http.StatusForbidden, "cannot delete default tenant")
 		return
 	}
-	if _, err := s.tenantStore.Get(tenantID); err != nil {
+	if _, err := s.registry.State().Get(tenantID); err != nil {
 		s.respondError(w, http.StatusNotFound, "Tenant not found")
 		return
 	}
 
-	// 1. Cascade the tenant's graph data — nodes, edges, per-tenant indexes,
+	// 1. Save "suspended" before any data goes away. A failed save then
+	//    leaves the tenant as it was, and each later failure leaves it
+	//    closed to data requests with its masking policy in place. A repeat
+	//    of a completed delete finds it deleted, which is closed too.
+	defer s.registry.BeginDelete(tenantID)()
+	switch err := s.registry.Suspend(tenantID); {
+	case err == nil:
+		// When the process stops before the delete ends, this event tells why
+		// the tenant is suspended.
+		event := tenantEvent(tenantID, audit.ActionUpdate)
+		event.Status = audit.StatusSuccess
+		event.Metadata = map[string]any{"action": "suspend", "cause": "delete"}
+		s.logRequestEvent(r, event)
+	case !errors.Is(err, tenant.ErrTenantDeleted):
+		s.respondTenantChangeError(w, r, tenantEvent(tenantID, audit.ActionDelete), err)
+		return
+	}
+
+	// 2. Cascade the tenant's graph data — nodes, edges, per-tenant indexes,
 	//    and vector-index definitions (#223). Without this the tenant's data
 	//    stayed queryable under its ID after the record was deleted.
 	//
@@ -314,7 +311,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	//    individual delete (it completes both passes instead of aborting —
 	//    see its doc comment in tenant_operations.go), returning it
 	//    wrapped alongside the counts. That outcome is remembered as
-	//    walErr and does NOT return here: steps 2-4 below (search index
+	//    walErr and does NOT return here: steps 3-5 below (search index
 	//    cleanup, WAL compaction, tenant record delete, audit log) still
 	//    need to run — the cascade completed, so the tenant offboarding
 	//    should too — and the 202-vs-200 choice is made once, after all
@@ -324,13 +321,13 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	var walErr error
 	if err != nil {
 		if !errors.Is(err, storage.ErrWALWriteFailed) {
-			s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "delete tenant data"))
+			s.respondDeleteIncomplete(w, r, tenantID, "data", err)
 			return
 		}
 		walErr = err
 	}
 
-	// 2. Drop the tenant's server-owned search indexes. LSA must be unlinked
+	// 3. Drop the tenant's server-owned search indexes. LSA must be unlinked
 	//    on disk too (else LoadAll resurrects it on restart); FTS is in-memory.
 	//    A failure to remove the on-disk LSA snapshot is NOT swallowed
 	//    (security audit M-2): that file holds the deleted tenant's full
@@ -342,9 +339,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	if s.lsaIndexes != nil {
 		s.lsaIndexes.Delete(tenantID)
 		if rmErr := search.DeleteLSASnapshot(filepath.Join(s.dataDir, "lsa"), tenantID); rmErr != nil {
-			log.Printf("tenant delete %q: LSA snapshot cleanup failed: %v", tenantID, rmErr)
-			s.respondError(w, http.StatusInternalServerError,
-				"tenant graph data deleted, but the on-disk search snapshot could not be removed; retry the delete to complete erasure")
+			s.respondDeleteIncomplete(w, r, tenantID, "LSA snapshot cleanup", rmErr)
 			return
 		}
 	}
@@ -352,7 +347,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 		s.searchIndexes.Delete(tenantID)
 	}
 
-	// 3. Purge the tenant's WAL records (security audit M-1 / DR-1): the
+	// 4. Purge the tenant's WAL records (security audit M-1 / DR-1): the
 	//    cascade above appended OpDelete* entries, but the tenant's
 	//    original OpCreate* entries — its full property data — stay in
 	//    the WAL until the next snapshot+truncate, which on a long-
@@ -361,17 +356,22 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	//    losing concurrent writers' entries. Loud-fail like the LSA file
 	//    above: the delete is re-runnable, so the operator retries.
 	if err := s.graph.CompactWAL(); err != nil {
-		log.Printf("tenant delete %q: WAL compaction failed: %v", tenantID, err)
-		s.respondError(w, http.StatusInternalServerError,
-			"tenant graph data deleted, but the write-ahead log could not be purged; retry the delete to complete erasure")
+		s.respondDeleteIncomplete(w, r, tenantID, "WAL compaction", err)
 		return
 	}
 
-	// 4. Mark the tenant record deleted (authoritative soft-delete; idempotent).
-	if err := s.tenantStore.Delete(tenantID); err != nil {
-		// Already guarded for default/missing above, so this is unexpected.
-		s.respondError(w, http.StatusInternalServerError, sanitizeError(err, "delete tenant record"))
+	// 5. Save the final record and remove the masking policy (idempotent).
+	//    This is last: the policy must stay as long as data can stay.
+	policyRemoved, err := s.registry.FinishDelete(tenantID)
+	if err != nil {
+		s.auditSaveFailure(r, tenantEvent(tenantID, audit.ActionDelete), err)
+		s.respondDeleteIncomplete(w, r, tenantID, "final record", err)
 		return
+	}
+	if policyRemoved {
+		event := policyEvent(tenantID, audit.ActionDelete)
+		event.Status = audit.StatusSuccess
+		s.logRequestEvent(r, event)
 	}
 
 	// Log audit event
@@ -388,7 +388,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	})
 
 	// walErr is non-nil when at least one node or edge delete's WAL append
-	// failed during the cascade above (step 1) — the whole cascade still
+	// failed during the cascade above (step 2) — the whole cascade still
 	// ran to completion and every later step (search index cleanup, WAL
 	// compaction, tenant record delete, audit log) still happened, but the
 	// deletes it carries are not all durable yet.
@@ -407,7 +407,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 
 // handleGetTenantUsage handles GET /tenants/{id}/usage
 func (s *Server) handleGetTenantUsage(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -439,14 +439,14 @@ func (s *Server) handleGetTenantUsage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get tenant to check it exists and get quota
-	t, err := s.tenantStore.Get(tenantID)
+	t, err := s.registry.State().Get(tenantID)
 	if err != nil {
 		s.respondError(w, http.StatusNotFound, "Tenant not found")
 		return
 	}
 
 	// Get usage
-	usage, err := s.tenantStore.GetUsage(tenantID)
+	usage, err := s.registry.GetUsage(tenantID)
 	if err != nil {
 		s.respondError(w, http.StatusNotFound, "Usage data not found")
 		return
@@ -469,7 +469,7 @@ func (s *Server) handleGetTenantUsage(w http.ResponseWriter, r *http.Request) {
 
 // handleSuspendTenant handles POST /tenants/{id}/suspend (admin only)
 func (s *Server) handleSuspendTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -490,8 +490,8 @@ func (s *Server) handleSuspendTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.tenantStore.Suspend(tenantID); err != nil {
-		s.respondTenantChangeError(w, err)
+	if err := s.registry.Suspend(tenantID); err != nil {
+		s.respondTenantChangeError(w, r, tenantEvent(tenantID, audit.ActionUpdate), err)
 		return
 	}
 
@@ -517,7 +517,7 @@ func (s *Server) handleSuspendTenant(w http.ResponseWriter, r *http.Request) {
 
 // handleActivateTenant handles POST /tenants/{id}/activate (admin only)
 func (s *Server) handleActivateTenant(w http.ResponseWriter, r *http.Request) {
-	if s.tenantStore == nil {
+	if !s.tenantsEnabled {
 		s.respondError(w, http.StatusServiceUnavailable, "Multi-tenancy is not enabled")
 		return
 	}
@@ -538,8 +538,8 @@ func (s *Server) handleActivateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.tenantStore.Activate(tenantID); err != nil {
-		s.respondTenantChangeError(w, err)
+	if err := s.registry.Activate(tenantID); err != nil {
+		s.respondTenantChangeError(w, r, tenantEvent(tenantID, audit.ActionUpdate), err)
 		return
 	}
 
@@ -563,16 +563,62 @@ func (s *Server) handleActivateTenant(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// respondTenantChangeError answers for a change that the tenant store refused.
-func (s *Server) respondTenantChangeError(w http.ResponseWriter, err error) {
+// The fixed texts of a change that could not be saved. A client gets no other
+// text: the error of a save holds the path of the data directory and the text
+// of the file system.
+const (
+	tenantNotSavedMessage      = "The change was not saved."
+	tenantResultUnknownMessage = "The result is not known. Send the request again."
+	tenantTooLargeMessage      = "The change was not saved: the tenant list and the masking policies are too large."
+	deleteNotCompleteMessage   = "The delete is not complete. Send the request again."
+)
+
+// saveFailure is the answer to a change that could not be saved.
+func saveFailure(err error) (status int, message string) {
+	switch {
+	case errors.Is(err, tenant.ErrDocumentTooLarge):
+		return http.StatusRequestEntityTooLarge, tenantTooLargeMessage
+	case errors.Is(err, tenant.ErrResultUnknown):
+		return http.StatusInternalServerError, tenantResultUnknownMessage
+	default:
+		return http.StatusInternalServerError, tenantNotSavedMessage
+	}
+}
+
+// auditSaveFailure records a save that failed, or whose result is not known.
+func (s *Server) auditSaveFailure(r *http.Request, event audit.Event, err error) {
+	event.Status = audit.StatusFailure
+	_, event.ErrorMessage = saveFailure(err)
+	s.logRequestEvent(r, event)
+}
+
+// respondTenantChangeError answers an error of a registry change. event names
+// the change, for the audit log of a save that failed.
+func (s *Server) respondTenantChangeError(w http.ResponseWriter, r *http.Request, event audit.Event, err error) {
 	switch {
 	case errors.Is(err, tenant.ErrTenantNotFound):
 		s.respondError(w, http.StatusNotFound, "Tenant not found")
-	case errors.Is(err, tenant.ErrTenantDeleted):
+	case errors.Is(err, tenant.ErrTenantDeleted), errors.Is(err, tenant.ErrTenantExists), errors.Is(err, tenant.ErrDeleteRunning):
 		s.respondError(w, http.StatusConflict, err.Error())
-	default:
+	case errors.Is(err, tenant.ErrInvalidTenantID), errors.Is(err, tenant.ErrInvalidTenantName):
 		s.respondError(w, http.StatusBadRequest, err.Error())
+	default:
+		log.Printf("ERROR [save tenant change]: %v", err)
+		s.auditSaveFailure(r, event, err)
+		status, message := saveFailure(err)
+		s.respondError(w, status, message)
 	}
+}
+
+// respondDeleteIncomplete answers a delete that stopped after the tenant was
+// suspended. The same request completes it.
+func (s *Server) respondDeleteIncomplete(w http.ResponseWriter, r *http.Request, tenantID, step string, err error) {
+	log.Printf("ERROR [tenant delete %q: %s]: %v", tenantID, step, err)
+	event := tenantEvent(tenantID, audit.ActionDelete)
+	event.Status, event.ErrorMessage = audit.StatusFailure, deleteNotCompleteMessage
+	event.Metadata = map[string]any{"step": step}
+	s.logRequestEvent(r, event)
+	s.respondError(w, http.StatusInternalServerError, deleteNotCompleteMessage)
 }
 
 // tenantToResponse converts a tenant to API response format

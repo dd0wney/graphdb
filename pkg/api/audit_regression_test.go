@@ -464,9 +464,11 @@ func TestAuditRegressionSuite_CrossTenantIsolation(t *testing.T) {
 		//
 		// Per-package authoritative test:
 		//   pkg/api/handlers_nodes_masking_test.go::TestMasking_PolicyFollowsTenant
-		fix.server.maskingPolicyStore.Set("tenant-B", &masking.Policy{
+		if _, err := fix.server.registry.SetPolicy("tenant-B", &masking.Policy{
 			Properties: map[string]masking.MaskingStrategy{"email": masking.StrategyRedact},
-		})
+		}); err != nil {
+			t.Fatalf("SetPolicy: %v", err)
+		}
 
 		req := fix.req(t, http.MethodGet, "/v1/compliance/masking-policy/tenant-B", nil, "tenant-A")
 		req = req.WithContext(context.WithValue(req.Context(), claimsContextKey, &auth.Claims{

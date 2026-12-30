@@ -24,11 +24,10 @@ func TestTenantSelfAccess_WithTenantScopesCorrectly(t *testing.T) {
 	defer cleanup()
 
 	// Enable multi-tenancy so /api/v1/tenants/ registers and withTenant can
-	// validate the caller's tenant against the store. NewTenantStore seeds the
+	// validate the caller's tenant against the registry. The registry seeds the
 	// "default" tenant already (the foreign tenant the cross-tenant assertion
 	// reads), so only tenant-a needs creating.
-	server.tenantStore = tenant.NewTenantStore()
-	if err := server.tenantStore.Create(&tenant.Tenant{
+	if err := server.registry.Create(&tenant.Tenant{
 		ID:     "tenant-a",
 		Name:   "tenant-a",
 		Status: tenant.TenantStatusActive,

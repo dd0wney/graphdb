@@ -53,7 +53,6 @@ type Server struct {
 	auditLogger         audit.Logger                 // Interface for audit logging (in-memory or persistent)
 	inMemoryAuditLogger *audit.AuditLogger           // In-memory logger for GetEvents/GetRecentEvents
 	persistentAudit     *audit.PersistentAuditLogger // Persistent logger (nil if disabled)
-	maskingPolicyStore  *masking.PolicyStore         // F3: per-tenant masking policies (in-memory; lost on restart)
 	masker              *masking.Masker              // F3: shared Masker (holds token cache across requests)
 	metricsRegistry     *metrics.Registry
 	healthChecker       *health.HealthChecker
@@ -66,7 +65,9 @@ type Server struct {
 	oidcHandler         *oidc.OIDCHandler           // OIDC authentication handler (nil if disabled)
 	oidcConfig          *oidc.Config                // OIDC configuration
 	tokenValidator      auth.TokenValidator         // Composite validator for JWT + OIDC
-	tenantStore         *tenant.TenantStore         // Multi-tenant store (nil if single-tenant mode)
+	registry            *tenant.Registry            // Tenants and masking policies, saved in the data directory of the graph
+	readState           func() requestState         // The state that one request reads; a field so that a test can make a read fail
+	tenantsEnabled      bool                        // False with TENANT_ENABLED=false
 	startTime           time.Time
 	host                string // address Start binds; "" is every interface
 	port                int
@@ -88,4 +89,10 @@ type Server struct {
 	// Shutdown that lands first is not lost (see Start).
 	shutdownMu        sync.Mutex
 	shutdownRequested bool
+}
+
+// requestState is what one request reads of the registry. *tenant.State is one.
+type requestState interface {
+	tenant.PolicyReader
+	GetActive(id string) (*tenant.Tenant, error)
 }

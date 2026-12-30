@@ -34,9 +34,8 @@ func TestDeleteTenant_FailsWhenLSASnapshotCleanupFails(t *testing.T) {
 	server, cleanup := setupTestServer(t)
 	defer cleanup()
 
-	server.tenantStore = tenant.NewTenantStore()
 	const id = "doomed"
-	if err := server.tenantStore.Create(&tenant.Tenant{ID: id, Name: id, Status: tenant.TenantStatusActive}); err != nil {
+	if err := server.registry.Create(&tenant.Tenant{ID: id, Name: id, Status: tenant.TenantStatusActive}); err != nil {
 		t.Fatalf("create tenant: %v", err)
 	}
 
@@ -76,8 +75,7 @@ func TestDeleteTenant_PurgesWALRemanence(t *testing.T) {
 	server, cleanup := setupTestServer(t)
 	defer cleanup()
 
-	server.tenantStore = tenant.NewTenantStore()
-	if err := server.tenantStore.Create(&tenant.Tenant{ID: "t-rem", Name: "t-rem", Status: tenant.TenantStatusActive}); err != nil {
+	if err := server.registry.Create(&tenant.Tenant{ID: "t-rem", Name: "t-rem", Status: tenant.TenantStatusActive}); err != nil {
 		t.Fatalf("create tenant: %v", err)
 	}
 

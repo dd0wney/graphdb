@@ -12,7 +12,7 @@ import (
 // TestWithTenant_SuspendedTenantRejected pins security audit finding H-1
 // (AUDIT_security_2026-06-10.md): withTenant must reject a request whose
 // tenant has been suspended, not just one whose tenant is absent. Before
-// the fix the middleware called tenantStore.Get (status-blind), so a
+// the fix the middleware called Get (status-blind), so a
 // suspended tenant kept full access until its JWT expired — suspension
 // was cosmetic. This test mints a valid token, suspends the tenant, and
 // asserts the next request is 403.
@@ -24,10 +24,10 @@ func TestWithTenant_SuspendedTenantRejected(t *testing.T) {
 	defer cleanup()
 
 	const suspendedTenant = "suspended-corp"
-	if server.tenantStore == nil {
+	if !server.tenantsEnabled {
 		t.Skip("tenant store not configured")
 	}
-	if err := server.tenantStore.Create(&tenant.Tenant{
+	if err := server.registry.Create(&tenant.Tenant{
 		ID:     suspendedTenant,
 		Name:   "Suspended Corp (test)",
 		Status: tenant.TenantStatusActive,
@@ -54,7 +54,7 @@ func TestWithTenant_SuspendedTenantRejected(t *testing.T) {
 	}
 
 	// Suspend the tenant, then re-issue the same authenticated request.
-	if err := server.tenantStore.Suspend(suspendedTenant); err != nil {
+	if err := server.registry.Suspend(suspendedTenant); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
 	reached = false
@@ -72,13 +72,13 @@ func TestWithTenant_SuspendedTenantRejected(t *testing.T) {
 }
 
 // TestWithTenant_DefaultTenantStillAutoCreates pins that the H-1 fix does
-// not break the default-tenant auto-create path: a request for the
-// default tenant against an empty store must still succeed by creating
-// the tenant, not 403.
+// not break the default tenant of a new store: a request for the
+// default tenant against a new store must still succeed, because the
+// start adds that tenant, not 403.
 func TestWithTenant_DefaultTenantStillAutoCreates(t *testing.T) {
 	server, cleanup := setupTestServer(t)
 	defer cleanup()
-	if server.tenantStore == nil {
+	if !server.tenantsEnabled {
 		t.Skip("tenant store not configured")
 	}
 
@@ -144,7 +144,7 @@ func TestResolveTenantID_RejectsMalformedHeader(t *testing.T) {
 	}
 
 	// A well-formed override must still be accepted (control case).
-	if err := server.tenantStore.Create(&tenant.Tenant{
+	if err := server.registry.Create(&tenant.Tenant{
 		ID:     "valid-tenant-01",
 		Name:   "Valid (test)",
 		Status: tenant.TenantStatusActive,

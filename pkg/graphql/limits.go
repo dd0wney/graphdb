@@ -76,7 +76,7 @@ func GenerateSchemaWithLimits(gs *storage.GraphStorage, config *LimitConfig) (gr
 // registry to one tenant's labels. Audit A9 (2026-05-08).
 //
 // deps is the F3 masking hookup; nil disables masking. The
-// pkg/api server passes the server's PolicyStore + Masker.
+// pkg/api server passes the server's Registry + Masker.
 func GenerateSchemaWithLimitsForTenant(gs *storage.GraphStorage, config *LimitConfig, tenantID string, deps *MaskingDeps) (graphql.Schema, error) {
 	if err := ValidateLimitConfig(config); err != nil {
 		return graphql.Schema{}, err

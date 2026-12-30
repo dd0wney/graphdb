@@ -80,6 +80,14 @@ func NewServerWithDataDir(graph *storage.GraphStorage, port int, dataDir string)
 		return nil, fmt.Errorf("JWT_SECRET environment variable is required (set any non-empty value for local development; tests set it via TestMain)")
 	}
 
+	// Read the tenants and masking policies before any other side effect. A
+	// server that cannot trust the saved state must not start: with an empty
+	// list it would show each value that a policy hides.
+	registry, err := tenant.OpenRegistry(graph)
+	if err != nil {
+		return nil, err
+	}
+
 	userStore := auth.NewUserStore()
 	apiKeyStore := auth.NewAPIKeyStore()
 
@@ -259,10 +267,11 @@ func NewServerWithDataDir(graph *storage.GraphStorage, port int, dataDir string)
 		serverEnv = "live"
 	}
 
-	// Initialize multi-tenant store (enabled by default)
-	var tenantStore *tenant.TenantStore
-	if os.Getenv("TENANT_ENABLED") != "false" {
-		tenantStore = tenant.NewTenantStore()
+	// Tenant routes, and the need for a tenant record, are enabled by default.
+	// Masking policies, and the refusal of a suspended or deleted tenant, work
+	// without them.
+	tenantsEnabled := os.Getenv("TENANT_ENABLED") != "false"
+	if tenantsEnabled {
 		log.Printf("✅ Multi-tenancy enabled (default tenant: %s)", tenant.DefaultTenantID)
 	}
 
@@ -305,7 +314,6 @@ func NewServerWithDataDir(graph *storage.GraphStorage, port int, dataDir string)
 		auditLogger:         auditLogger,
 		inMemoryAuditLogger: inMemoryAuditLogger,
 		persistentAudit:     persistentAudit,
-		maskingPolicyStore:  masking.NewPolicyStore(),
 		masker:              masking.NewMasker(masking.DefaultMaskingConfig()),
 		metricsRegistry:     metricsRegistry,
 		healthChecker:       healthChecker,
@@ -313,12 +321,16 @@ func NewServerWithDataDir(graph *storage.GraphStorage, port int, dataDir string)
 		oidcHandler:         oidcHandler,
 		oidcConfig:          oidcConfig,
 		tokenValidator:      tokenValidator,
-		tenantStore:         tenantStore,
+		registry:            registry,
+		readState:           func() requestState { return registry.State() },
+		tenantsEnabled:      tenantsEnabled,
 		startTime:           time.Now(),
 		port:                port,
 		dataDir:             dataDir,
 		environment:         serverEnv,
 	}
+
+	server.auditStart()
 
 	// Initialize CORS from environment variables
 	server.InitCORSFromEnv()

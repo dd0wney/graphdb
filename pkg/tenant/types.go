@@ -13,6 +13,7 @@ var (
 	ErrTenantExists      = errors.New("tenant already exists")
 	ErrTenantSuspended   = errors.New("tenant is suspended")
 	ErrTenantDeleted     = errors.New("tenant is deleted")
+	ErrDeleteRunning     = errors.New("a delete of the tenant is in progress")
 	ErrInvalidTenantID   = errors.New("invalid tenant ID")
 	ErrInvalidTenantName = errors.New("tenant name must be 3-100 characters")
 	ErrQuotaExceeded     = errors.New("tenant quota exceeded")

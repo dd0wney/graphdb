@@ -231,6 +231,8 @@ type GraphStorage struct {
 	// then tenantDocMu, then mu. It is never held while compactMu or
 	// snapshotMu is taken.
 	tenantDocMu sync.Mutex
+	// tenantDocEncrypted is set when the start encrypted a plain tenants.json.
+	tenantDocEncrypted atomic.Bool
 
 	// rulesMu guards uniquenessRules and requiredUniquenessRules. NOT gs.mu:
 	// CreateNodeWithUniquenessRulesForTenant reads this registry and then

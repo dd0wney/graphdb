@@ -141,7 +141,10 @@ func createNodeType(label string, deps *MaskingDeps) *graphql.Object {
 						// F3 masking hook: apply the tenant's masking
 						// policy to a copy of node.Properties before
 						// serializing. Nil deps / no policy → pass-through.
-						maskedProps := applyMaskingPolicyForGraphQL(p.Context, deps, node.Properties)
+						maskedProps, err := applyMaskingPolicyForGraphQL(p.Context, deps, node.Properties)
+						if err != nil {
+							return nil, err
+						}
 
 						// Serialize via the shared storage converter so every
 						// value kind (arrays, vectors, nested objects, null)

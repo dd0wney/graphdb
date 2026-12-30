@@ -55,17 +55,18 @@ func (s *Server) edgeToResponse(ctx context.Context, edge *storage.Edge) *EdgeRe
 	}
 }
 
-// applyMaskingPolicy is the per-tenant masking hook. Resolves the
-// tenant from ctx, looks up the tenant's masking policy (if any),
-// and returns a copy of props with the policy applied. If no policy
-// is set for the tenant — the common case — returns props unchanged.
+// applyMaskingPolicy is the per-tenant masking hook. It returns a copy of props
+// with the policy of the tenant applied, or props when the tenant has none.
 //
-// Defense-in-depth: returns props unchanged on any internal error.
-// The F3 design doc §6 calls out that read paths must never
-// fail-closed on masking errors — better to ship unmasked output
-// and surface the gap via audit logs than to break customer reads.
+// When the policy cannot be read it returns no property. withTenant refuses
+// such a request before a handler runs; this is the guard for a path that does
+// not come through it.
 func (s *Server) applyMaskingPolicy(ctx context.Context, props map[string]any) map[string]any {
-	policy := s.tenantMaskingPolicy(ctx)
+	policy, err := s.tenantMaskingPolicy(ctx)
+	if err != nil {
+		log.Printf("ERROR [masking]: properties withheld: %v", err)
+		return map[string]any{}
+	}
 	if policy == nil {
 		return props
 	}
@@ -75,30 +76,24 @@ func (s *Server) applyMaskingPolicy(ctx context.Context, props map[string]any) m
 // textMask returns the mask for text of the search index, or nil when the tenant
 // in ctx has no policy.
 func (s *Server) textMask(ctx context.Context) func(property, text string) string {
-	policy := s.tenantMaskingPolicy(ctx)
+	policy, err := s.tenantMaskingPolicy(ctx)
+	if err != nil {
+		log.Printf("ERROR [masking]: text withheld: %v", err)
+		return func(string, string) string { return "" }
+	}
 	if policy == nil {
 		return nil
 	}
 	return func(property, text string) string { return policy.ApplyText(property, text, s.masker) }
 }
 
-// tenantMaskingPolicy returns the masking policy of the tenant in ctx, or nil
-// when nothing is to be masked: no tenant, no policy, or no masker.
-func (s *Server) tenantMaskingPolicy(ctx context.Context) *masking.Policy {
-	if s == nil || s.maskingPolicyStore == nil || s.masker == nil || ctx == nil {
-		return nil
+// tenantMaskingPolicy returns the masking policy of the request in ctx, or nil
+// when nothing is to be masked. A caller that gets an error must show no value.
+func (s *Server) tenantMaskingPolicy(ctx context.Context) (*masking.Policy, error) {
+	if s == nil || s.masker == nil || ctx == nil {
+		return nil, nil
 	}
-	tenantID, ok := tenant.FromContext(ctx)
-	if !ok || tenantID == "" {
-		return nil
-	}
-	policy, err := s.maskingPolicyStore.Get(tenantID)
-	if err != nil {
-		// ErrPolicyNotFound is the common case. Another error is unexpected
-		// from an in-memory store; pass through rather than fail the response.
-		return nil
-	}
-	return policy
+	return tenant.MaskingPolicy(ctx, s.registry)
 }
 
 // convertToValue is the thin method wrapper around
