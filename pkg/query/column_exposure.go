@@ -48,7 +48,7 @@ var (
 // The answer can name too much and never too little. A row key that is not in
 // the map has the zero Exposure: it can hold anything.
 func ColumnExposures(q *Query, columns []string) map[string]Exposure {
-	result := queryExposures(q, exposureScope{})
+	result := queryExposures(q, exposureScope{similarity: similarityExposure(q)})
 	out := exposuresByName{}
 	for i, name := range columns {
 		out.add(name, result.at(i))
@@ -94,6 +94,9 @@ type exposureScope struct {
 	// others is for a name that is not in variables: a CALL without YIELD
 	// binds columns that the text does not name.
 	others Exposure
+	// similarity is for n.similarity_score, which is not a stored property: a
+	// vector search calculates it. It is the same for each segment of a query.
+	similarity Exposure
 }
 
 func (s exposureScope) of(name string) Exposure {
@@ -107,7 +110,7 @@ func queryExposures(q *Query, scope exposureScope) resultExposures {
 	if q.UnionNext != nil {
 		first := *q
 		first.Union, first.UnionNext = nil, nil
-		return unionExposures(queryExposures(&first, scope), queryExposures(q.UnionNext, exposureScope{}))
+		return unionExposures(queryExposures(&first, scope), queryExposures(q.UnionNext, exposureScope{similarity: scope.similarity}))
 	}
 	if explainsOnly(q) {
 		return resultExposures{others: noExposure} // the steps of the plan
@@ -115,7 +118,7 @@ func queryExposures(q *Query, scope exposureScope) resultExposures {
 
 	scope = bindVariables(q, scope)
 	if q.With != nil && q.Next != nil {
-		next := exposureScope{variables: exposuresByName{}}
+		next := exposureScope{variables: exposuresByName{}, similarity: scope.similarity}
 		for _, item := range q.With.Items {
 			if name := withKeyName(item); name != "" {
 				next.variables.add(name, itemExposure(item, scope))
@@ -128,10 +131,25 @@ func queryExposures(q *Query, scope exposureScope) resultExposures {
 		return returnExposures(q.Return, scope)
 	}
 	if q.Call != nil && !hasWriteClause(q) {
-		e := callExposure(q.Call, scope)
-		return resultExposures{names: q.Call.YieldItems, columns: slices.Repeat([]Exposure{e}, len(q.Call.YieldItems)), others: e}
+		return callResultExposures(q, scope)
 	}
 	return resultExposures{others: noExposure} // the number of changed rows
+}
+
+// callResultExposures describes the result of a CALL that no RETURN follows. Its
+// columns are the variables of the CALL as the last clause left them. Only an
+// UNWIND can bind one again: a CALL refuses a name that is already bound, and a
+// write clause gives a different result.
+func callResultExposures(q *Query, scope exposureScope) resultExposures {
+	out := resultExposures{names: q.Call.YieldItems, others: scope.others, hidden: scope.variables}
+	for _, name := range q.Call.YieldItems {
+		out.columns = append(out.columns, scope.of(name))
+	}
+	if q.Unwind != nil {
+		// Without YIELD the position of that column is not in the text.
+		out.others = mergeExposures(out.others, scope.of(q.Unwind.Alias))
+	}
+	return out
 }
 
 // unionExposures puts the values of the second part under the names of the
@@ -177,7 +195,7 @@ func returnExposures(r *ReturnClause, scope exposureScope) resultExposures {
 // bindVariables adds the variables of this segment in the order in which the
 // executor binds them. A name that is bound twice can hold either value.
 func bindVariables(q *Query, incoming exposureScope) exposureScope {
-	scope := exposureScope{variables: exposuresByName{}, others: incoming.others}
+	scope := exposureScope{variables: exposuresByName{}, others: incoming.others, similarity: incoming.similarity}
 	for name, e := range incoming.variables {
 		scope.variables.add(name, e)
 	}
@@ -246,8 +264,8 @@ func callExposure(call *CallClause, scope exposureScope) Exposure {
 func itemExposure(item *ReturnItem, scope exposureScope) Exposure {
 	e := expressionExposure(item.expr(), scope)
 	switch item.Aggregate {
-	case "", "MIN", "MAX", "SUM", "AVG":
-		return e // over one row, each of them is the value itself
+	case "", "MIN", "MAX":
+		return e // one of the values, unchanged
 	case "COUNT":
 		return noExposure
 	case "COLLECT":
@@ -286,7 +304,10 @@ func propertyExposure(e *PropertyExpression, scope exposureScope) Exposure {
 	if e.Property == "" {
 		return holder
 	}
-	property := Exposure{Kind: ExposesProperty, Properties: []string{e.Property}}
+	property := storedProperty(e.Property)
+	if e.Property == similarityScoreProperty {
+		property = mergeExposures(property, scope.similarity)
+	}
 	switch holder.Kind {
 	case ExposesNothing:
 		return noExposure // a key of a map that the caller supplied
@@ -295,6 +316,29 @@ func propertyExposure(e *PropertyExpression, scope exposureScope) Exposure {
 	default:
 		return derivedExposure(holder, property) // a key inside a stored map
 	}
+}
+
+func storedProperty(name string) Exposure {
+	return Exposure{Kind: ExposesProperty, Properties: []string{name}}
+}
+
+// similarityExposure returns the exposure of n.similarity_score: it is
+// calculated from the vector property that the query searches, and the score
+// against a unit vector is one component of that vector.
+func similarityExposure(q *Query) Exposure {
+	var vectors []Exposure
+	walkQueryExpressions(q, func(_ string, expr Expression) {
+		call, isCall := expr.(*FunctionCallExpression)
+		if !isCall || call.Name != "vector.similarity" {
+			return
+		}
+		for _, arg := range call.Args {
+			if p, isProperty := arg.(*PropertyExpression); isProperty && p.Property != "" {
+				vectors = append(vectors, storedProperty(p.Property))
+			}
+		}
+	})
+	return derivedExposure(vectors...)
 }
 
 // functionExposure treats a result as derived from every argument. The
