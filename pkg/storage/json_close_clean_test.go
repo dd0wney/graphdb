@@ -430,13 +430,12 @@ func TestJSONClose_FailedWALAppendRewritesSnapshot(t *testing.T) {
 	}
 }
 
-// A Snapshot that captured its boundary before DeleteAllNodes can publish
-// after DeleteAllNodes' own empty snapshot. The old data then renames last,
-// and a sync point recorded for it would say the file is clean at the same
-// LSN a read-only Close sees (the same LSN the sync point recorded before
-// the clear). The ordering cannot be produced with a filesystem pause,
-// because the parked publish holds jsonPublishMu, so the test drives the two
-// halves by hand.
+// A publish of data captured before DeleteAllNodes that lands after
+// DeleteAllNodes' own empty snapshot. A sync point recorded for it would say
+// the file is clean at the same LSN a read-only Close sees (the same LSN the
+// sync point recorded before the clear). snapshotMu keeps two snapshots from
+// taking this order, so the test drives the two halves by hand: the epoch must
+// refuse the sync point even if that lock ever goes.
 func TestJSONClose_StalePublishAfterDeleteAllNodesIsNotClean(t *testing.T) {
 	cfg := jsonConfig(t.TempDir())
 	_, wantData := writeJSONFixture(t, cfg)

@@ -69,11 +69,12 @@ func (gs *GraphStorage) compressEdgeListsForSnapshot() {
 // TruncateUpTo(boundary) to checkpoint the WAL without losing concurrent
 // writers' entries (M-1).
 //
-// skipIfClean is Close's option: when the file on disk already holds the
-// live state, return the boundary without writing. Snapshot and CompactWAL
-// pass false — an explicit request to write is honoured, and its damage
-// refusal (captureMmapSnapshot) stays a contract a caller can rely on.
-func (gs *GraphStorage) snapshotWithBoundary(skipIfClean bool) (uint64, error) {
+// closing is true for the call that Close makes. That call returns the
+// boundary without writing when the file on disk already holds the live state.
+// Snapshot and CompactWAL pass false — an explicit request to write is
+// honoured, and its damage refusal (captureMmapSnapshot) stays a contract a
+// caller can rely on. After Close they are refused.
+func (gs *GraphStorage) snapshotWithBoundary(closing bool) (uint64, error) {
 	// Here rather than in Snapshot, so every caller that persists is refused,
 	// CompactWAL and any later one included. Close does not reach this: it
 	// skips the snapshot for an Ephemeral store, which is not an error there.
@@ -81,10 +82,20 @@ func (gs *GraphStorage) snapshotWithBoundary(skipIfClean bool) (uint64, error) {
 		return 0, fmt.Errorf("%w: an Ephemeral store writes no snapshot", ErrEphemeralStore)
 	}
 
+	gs.snapshotMu.Lock()
+	defer gs.snapshotMu.Unlock()
+
+	// Under the lock, so that a snapshot either finishes before Close writes its
+	// own or is refused. Close releases the mmap base: a snapshot after it would
+	// describe the overlay alone and replace the complete file.
+	if !closing && gs.closed.Load() {
+		return 0, ErrStorageClosed
+	}
+
 	// Decided before anything else runs: on a clean Close the edge
 	// compression below was the whole remaining cost (1.1 s on the
 	// 2.0M-node ICIJ store) for a file that was not going to be written.
-	if skipIfClean {
+	if closing {
 		if boundary, clean := gs.snapshotAlreadyOnDisk(); clean {
 			return boundary, nil
 		}
@@ -283,13 +294,10 @@ func (gs *GraphStorage) snapshotAlreadyOnDisk() (uint64, bool) {
 }
 
 // publishJSONSnapshot writes data as snapshot.json and records the sync point
-// for it. One publish at a time: two callers shared the temp path, and the
-// sync point must describe whichever file renamed last, which only holds if
-// the rename and the record happen under the same lock.
+// for it. The caller holds snapshotMu: the sync point must describe whichever
+// file renamed last, which only holds if the rename and the record happen under
+// the same lock.
 func (gs *GraphStorage) publishJSONSnapshot(data []byte, boundary uint64, engine encryption.EncryptDecrypter, epoch uint64) error {
-	gs.jsonPublishMu.Lock()
-	defer gs.jsonPublishMu.Unlock()
-
 	snapshotPath := jsonSnapshotPath(gs.dataDir)
 	tmpPath := snapshotPath + ".tmp"
 

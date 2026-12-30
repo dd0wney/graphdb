@@ -12,6 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Two snapshots at the same time could lose confirmed writes.** A snapshot captures the state first and
+  writes the file later. An older one could therefore replace the file of a newer one, after the WAL was
+  shortened for the newer one. Each write between the two was then in neither file, and the next open gave
+  no error.
+  - On the server, a backup (`POST /admin/backup`) while a tenant was deleted could cause it, if the
+    process then stopped before the next snapshot. A backup that still wrote its snapshot during a normal
+    shutdown could cause it too.
+  - Snapshots are now published in the order in which they captured the state.
+- **`Snapshot()` or `CompactWAL()` on a closed store could empty the store.** With the default mmap format
+  the call replaced the snapshot with one that held almost nothing. Both now return `ErrStorageClosed`.
+  Only a program that uses graphdb as a library could reach this.
 - **Breaking: full-text search split a word at every character outside ASCII.** `bó`, `bé` and `bí` were
   all the term `b`, so a search for one of them found all three, and a word in Cyrillic or Chinese
   script was not in the index at all. A word is now a run of letters, digits and combining marks of any
