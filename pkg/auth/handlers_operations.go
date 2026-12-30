@@ -2,7 +2,6 @@ package auth
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 )
@@ -46,7 +45,7 @@ func (h *AuthHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Generate refresh token
-	refreshToken, err := h.jwtManager.GenerateRefreshToken(user.ID)
+	refreshToken, err := h.jwtManager.GenerateRefreshTokenWithGeneration(user.ID, user.TokenGeneration)
 	if err != nil {
 		log.Printf("Failed to generate refresh token: %v", err)
 		h.respondError(w, http.StatusInternalServerError, "Failed to generate token")
@@ -80,16 +79,16 @@ func (h *AuthHandler) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate refresh token
-	userID, err := h.jwtManager.ValidateRefreshToken(req.RefreshToken)
+	claims, err := h.jwtManager.ValidateRefreshTokenClaims(req.RefreshToken)
 	if err != nil {
 		h.respondError(w, http.StatusUnauthorized, "Invalid refresh token")
 		return
 	}
 
 	// Get user
-	user, err := h.userStore.GetUserByID(userID)
+	user, err := h.userStore.ActiveUser(claims.UserID, claims.TokenGeneration)
 	if err != nil {
-		h.respondError(w, http.StatusUnauthorized, "User not found")
+		h.respondError(w, http.StatusUnauthorized, inactiveMessage(err))
 		return
 	}
 
@@ -131,7 +130,8 @@ func (h *AuthHandler) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// Create user
 	user, err := h.userStore.CreateUser(req.Username, req.Password, req.Role)
 	if err != nil {
-		h.respondError(w, http.StatusBadRequest, fmt.Sprintf("Failed to create user: %v", err))
+		status, message := userChangeError("create user", err)
+		h.respondError(w, status, message)
 		return
 	}
 

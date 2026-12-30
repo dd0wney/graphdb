@@ -3,9 +3,12 @@ package auth
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/dd0wney/graphdb/pkg/vfs"
 )
 
 // Persistence file names
@@ -14,13 +17,11 @@ const (
 	apiKeysFileName = "apikeys.json"
 )
 
-// persistedUser includes the password hash for persistence
+// persistedUser is a User with its password hash, which the JSON form of User
+// leaves out.
 type persistedUser struct {
-	ID           string `json:"id"`
-	Username     string `json:"username"`
+	User
 	PasswordHash string `json:"password_hash"`
-	Role         string `json:"role"`
-	CreatedAt    int64  `json:"created_at"`
 }
 
 // persistedAPIKey includes the key hash for persistence
@@ -46,35 +47,32 @@ type apiKeyStoreData struct {
 
 // SaveUsers persists all users to disk
 func (s *UserStore) SaveUsers(dataDir string) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	return writeUsers(dataDir, s.users)
+}
 
+func writeUsers(dataDir string, users map[string]*User) error {
 	// Create directory if needed
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return fmt.Errorf("failed to create data directory: %w", err)
 	}
 
 	// Convert to persistable format
-	users := make([]*persistedUser, 0, len(s.users))
-	for _, user := range s.users {
-		users = append(users, &persistedUser{
-			ID:           user.ID,
-			Username:     user.Username,
-			PasswordHash: user.PasswordHash,
-			Role:         user.Role,
-			CreatedAt:    user.CreatedAt,
-		})
+	list := make([]persistedUser, 0, len(users))
+	for _, user := range users {
+		list = append(list, persistedUser{User: *user, PasswordHash: user.PasswordHash})
 	}
 
 	// Marshal to JSON
-	data, err := json.MarshalIndent(users, "", "  ")
+	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal users: %w", err)
 	}
 
 	// Write to file with restrictive permissions (contains password hashes)
 	filePath := filepath.Join(dataDir, usersFileName)
-	if err := os.WriteFile(filePath, data, 0600); err != nil {
+	if err := vfs.WriteFileAtomic(vfs.Default(), filePath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write users file: %w", err)
 	}
 
@@ -83,8 +81,8 @@ func (s *UserStore) SaveUsers(dataDir string) error {
 
 // LoadUsers loads users from disk
 func (s *UserStore) LoadUsers(dataDir string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
 
 	filePath := filepath.Join(dataDir, usersFileName)
 
@@ -101,29 +99,27 @@ func (s *UserStore) LoadUsers(dataDir string) error {
 	}
 
 	// Unmarshal
-	var users []*persistedUser
-	if err := json.Unmarshal(data, &users); err != nil {
+	var list []persistedUser
+	if err := json.Unmarshal(data, &list); err != nil {
 		return fmt.Errorf("failed to unmarshal users: %w", err)
 	}
 
 	// Load into store
-	for _, pu := range users {
-		user := &User{
-			ID:           pu.ID,
-			Username:     pu.Username,
-			PasswordHash: pu.PasswordHash,
-			Role:         pu.Role,
-			CreatedAt:    pu.CreatedAt,
-		}
-		s.users[user.ID] = user
-		s.usernameMap[user.Username] = user.ID
+	users := maps.Clone(s.users)
+	for _, pu := range list {
+		user := pu.User
+		user.PasswordHash = pu.PasswordHash
+		users[user.ID] = &user
 	}
+	s.publish(users)
 
 	return nil
 }
 
 // SaveAPIKeys persists all API keys to disk
 func (s *APIKeyStore) SaveAPIKeys(dataDir string) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -169,7 +165,7 @@ func (s *APIKeyStore) SaveAPIKeys(dataDir string) error {
 
 	// Write to file with restrictive permissions (contains secrets)
 	filePath := filepath.Join(dataDir, apiKeysFileName)
-	if err := os.WriteFile(filePath, data, 0600); err != nil {
+	if err := vfs.WriteFileAtomic(vfs.Default(), filePath, data, 0600); err != nil {
 		return fmt.Errorf("failed to write API keys file: %w", err)
 	}
 

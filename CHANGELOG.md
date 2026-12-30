@@ -10,6 +10,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.2] - 2026-12-30
+
+**Upgrade if you manage users through the API, or if you make backups.** Up to v1.16.1, a user could keep
+access that an administrator removed, and a backup during a tenant delete could lack confirmed changes. This
+release corrects these faults and a loss of confirmed writes when two snapshots run at the same time. It
+contains nothing else. The server now refuses to start on a damaged `auth/users.json` or
+`auth/apikeys.json`, and a user change that cannot be saved answers 500.
+
+### Security
+
+- **User management did not remove access.** These faults are in the releases from v0.2.0 to v1.16.1.
+  - `PUT /api/users/{id}/password` answered 200 and changed nothing. The old password stayed valid.
+  - The server saved its users only when an API key was created or revoked. After a restart, a new user was
+    gone, and a deleted user could log in again. A role change and a token revocation were lost too.
+  - `/api/users`, `/auth/register` and `/auth/me` accepted the access token of an administrator who was
+    deleted, demoted or revoked, until the token expired (15 minutes). In that time the token could create a
+    new administrator.
+  - A refresh token stayed valid for up to 7 days after a password change or a revocation, and it gave new
+    access tokens.
+  - `DELETE /api/users/{id}/password` deleted the user. An unknown path below a user now answers 404.
+
+  **After the upgrade:** examine the list of users (`GET /api/users`), and delete each user that must not be
+  there. Then repeat each password change, role change and token revocation of the past. Also examine the
+  API keys of each user whose access you removed: a password change and a token revocation do not end a key.
+- **A user change is now saved before it takes effect.** If the save fails, the answer is 500, and the change
+  has no effect in the running server. Send the request again until it succeeds: if the disk failed at the
+  last step, a restart can show the change. A failed save of an API key revocation also answers 500 now.
+- **An OIDC user is the same user after a restart.** Before, the next login could make a second account. The
+  last change of the role counts: a lower role at the identity provider now applies at the next login, and a
+  login no longer takes back the role that an administrator set here.
+- **The server does not start when it cannot read `auth/users.json` or `auth/apikeys.json`.** Before, it
+  started with an empty list, and the next save wrote over the file.
+- **`graphdb-admin mint-token` has a new flag, `--data`.** It reads the ID and the token generation of the
+  user from the data directory. A token without the ID of a real user no longer works on `/api/users`.
+
+### Fixed
+
+- **Two snapshots at the same time could lose confirmed writes.** A snapshot captures the state first and
+  writes the file later. An older one could therefore replace the file of a newer one, after the WAL was
+  shortened for the newer one. Each write between the two was then in neither file, and the next open gave
+  no error.
+  - On the server, a backup (`POST /admin/backup`) while a tenant was deleted could cause it, if the
+    process then stopped before the next snapshot. A backup that still wrote its snapshot during a normal
+    shutdown could cause it too.
+  - Snapshots are now published in the order in which they captured the state.
+  - A snapshot also emptied the WAL when an fsync of the WAL failed after the capture. A write from just
+    before the failure could be lost. The store now writes a second snapshot first.
+- **`Snapshot()` or `CompactWAL()` on a closed store could empty the store.** With the default mmap format
+  the call replaced the snapshot with one that held almost nothing. Both now return `ErrStorageClosed`.
+  Only a program that uses graphdb as a library could reach this.
+- **A backup could copy the snapshot and the WAL from two different moments.** `POST /admin/backup` copied
+  the snapshot first and the WAL later.
+  - A tenant delete during the copy shortened the WAL between the two. The archive then lacked confirmed
+    changes, also changes of other tenants, and it could hold a relationship without one of its nodes. The
+    restore gave no error. **If you made a backup while a tenant was deleted, make a new backup.**
+  - A new snapshot during the copy, from a tenant delete or from a second backup, could give an archive
+    that passed verification and whose restored store refused to open. A restore test shows if an archive
+    has this fault.
+  - The server now opens all files of a backup at one moment, and a tenant delete waits for that step only.
+    If a file cannot be opened, the request now answers 500. Before, it answered 200 with a truncated
+    archive.
+- **A crash while the server saved its users or its API keys could leave a file that is not complete.** Both
+  files are now replaced in one step.
+
 ## [1.16.1] - 2026-12-30
 
 **Upgrade if a tenant has a masking policy.** Up to v1.16.0, a policy covered whole nodes and relationships
@@ -1565,7 +1629,9 @@ Low backlog from the 2026-06-10 security re-audit (#371), across Waves 1–3.
 - 100x concurrency improvement
 - 650x faster LSM read performance
 
-[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.16.0...HEAD
+[Unreleased]: https://github.com/dd0wney/graphdb/compare/v1.16.2...HEAD
+[1.16.2]: https://github.com/dd0wney/graphdb/compare/v1.16.1...v1.16.2
+[1.16.1]: https://github.com/dd0wney/graphdb/compare/v1.16.0...v1.16.1
 [1.16.0]: https://github.com/dd0wney/graphdb/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/dd0wney/graphdb/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/dd0wney/graphdb/compare/v1.13.1...v1.14.0

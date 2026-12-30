@@ -147,9 +147,11 @@ type GraphStorage struct {
 	compressedWAL  *wal.CompressedWAL
 	useBatching    bool
 	useCompression bool
-	// compactMu serializes CompactWAL callers (one snapshot+truncate
-	// checkpoint at a time). Independent of gs.mu — the checkpoint takes
-	// gs.mu.RLock internally via snapshotWithBoundary.
+	// compactMu covers every cut of the WAL: CompactWAL (one snapshot+truncate
+	// checkpoint at a time), Close, DeleteAllNodes, and Snapshot on a poisoned
+	// WAL. HoldWALCompaction is how a backup keeps them out. Independent of
+	// gs.mu — the checkpoint takes gs.mu.RLock internally via
+	// snapshotWithBoundary.
 	compactMu sync.Mutex
 	// txWALBarrier closes the Transaction.Commit window where buffered
 	// changes are applied in-memory under gs.mu.Lock but the WAL batch is
@@ -202,10 +204,12 @@ type GraphStorage struct {
 	// write that reached memory and not the WAL leaves the LSN behind the
 	// state, so the LSN can no longer prove a Close has nothing to write.
 	walWriteFailed atomic.Bool
-	// jsonPublishMu serialises the temp-write, rename and sync-point record of
-	// a JSON snapshot publish, so the sync point always describes the file
-	// that renamed last. Two publishes also shared one temp path.
-	jsonPublishMu sync.Mutex
+	// snapshotMu covers a snapshot from the capture of the state to the rename
+	// of the file, in both formats. Snapshots are then published in the order
+	// they were captured, so an older one never replaces the file on whose
+	// strength CompactWAL or Close cut the WAL. It also keeps two of them off
+	// the one temporary path. Taken after compactMu and before gs.mu.
+	snapshotMu sync.Mutex
 
 	// observers is the registered NodeObserver slice. Mutated by
 	// AddObserver under gs.mu.Lock; snapshot-copied for dispatch under
