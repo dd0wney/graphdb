@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `to_node_id`, `type`, `properties`, `weight`. With zero hops (`*0..2`) `r` is now `[]` and not `null`.
   **The masking policy of a tenant now applies to these links.** Before, the list contained the value
   that the policy masks. A client that decoded the internal form must read the new one.
+- **`POST /query` refused correct text inside a string literal.** A literal with `file:`, `data:`,
+  `javascript:`, `onload`, `<script` or a similar text got a 400 answer (`query contains forbidden
+  pattern`), so `CREATE (:Note {body: 'see file: a.txt'})` failed. The same text as a parameter was
+  always accepted, so the refusal protected nothing. The filter no longer reads the content of a literal.
+  It still refuses these patterns outside a literal, and a null byte everywhere. **A client that shows
+  stored text in a web page must escape it**, as before.
 
 ## [1.16.0] - 2026-12-24
 

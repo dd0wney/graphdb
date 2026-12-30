@@ -353,15 +353,18 @@ func TestQueryValidation(t *testing.T) {
 	server, cleanup := setupTestServer(t)
 	defer cleanup()
 
+	// want names the check that refuses the query. The parser answers 400 to most
+	// of them as well, so the status alone does not show that the filter ran.
 	dangerousQueries := []struct {
 		name  string
 		query string
+		want  string
 	}{
-		{"XSS script tag", "MATCH (n) WHERE n.name = '<script>alert(1)</script>' RETURN n"},
-		{"SQL injection DROP", "MATCH (n); DROP TABLE users; --"},
-		{"Code injection eval", "MATCH (n) WHERE eval('malicious') RETURN n"},
-		{"XSS javascript protocol", "MATCH (n) SET n.url = 'javascript:alert(1)' RETURN n"},
-		{"Too long query", strings.Repeat("MATCH (n) RETURN n ", 1000)},
+		{"XSS script tag", "MATCH (n) WHERE n.name = <script>alert(1)</script> RETURN n", "forbidden pattern"},
+		{"SQL injection DROP", "MATCH (n); DROP TABLE users; --", ""},
+		{"Code injection eval", "MATCH (n) WHERE eval('malicious') RETURN n", "forbidden pattern"},
+		{"XSS javascript protocol", "MATCH (n) SET n.url = javascript:alert(1) RETURN n", "forbidden pattern"},
+		{"Too long query", strings.Repeat("MATCH (n) RETURN n ", 1000), "too long"},
 	}
 
 	for _, tt := range dangerousQueries {
@@ -379,6 +382,9 @@ func TestQueryValidation(t *testing.T) {
 			// Should reject with 400 Bad Request
 			if rr.Code != http.StatusBadRequest {
 				t.Errorf("Expected dangerous query to be rejected with 400, got %d. Body: %s", rr.Code, rr.Body.String())
+			}
+			if !strings.Contains(rr.Body.String(), tt.want) {
+				t.Errorf("Expected %q in the body, got: %s", tt.want, rr.Body.String())
 			}
 		})
 	}
