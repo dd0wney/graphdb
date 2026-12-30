@@ -35,6 +35,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `to_node_id`, `type`, `properties`, `weight`. With zero hops (`*0..2`) `r` is now `[]` and not `null`.
   **The masking policy of a tenant now applies to these links.** Before, the list contained the value
   that the policy masks. A client that decoded the internal form must read the new one.
+- **Breaking: a Cypher path whose first node has no variable matched nothing.**
+  `MATCH ()-[r]->() RETURN count(r)` answered 0, and `MATCH (:Person)-[:KNOWS]->(b) RETURN b` gave no
+  row, with no error. An unnamed node at any other place in the path worked. `MATCH`, `OPTIONAL MATCH`
+  and `MERGE` had the fault, in the Go library and in `POST /query`.
+  - **`MERGE` wrote a duplicate on every run.** `MERGE (:Team {name: 'a'})-[:PLAYS_IN]->(:League {name: 'b'})`
+    never found its own path, so each run created the two nodes and the relationship again. The upgrade
+    does not remove them. To find them, count the nodes for each key you merged on:
+    `MATCH (t:Team) RETURN t.name, count(t) AS copies`.
+  - **Check your writes before you upgrade.** A `CREATE`, `SET`, `REMOVE` or `DELETE` after such a
+    `MATCH` did nothing, and now runs for each row. A `MERGE` that finds its path now applies
+    `ON MATCH SET` and not `ON CREATE SET`, and gives one row for each path it finds, so a clause after
+    it can run more than one time.
 
 ## [1.16.0] - 2026-12-24
 
