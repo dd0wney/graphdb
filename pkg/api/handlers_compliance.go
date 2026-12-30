@@ -207,7 +207,7 @@ func (s *Server) handleComplianceMaskingPolicySet(w http.ResponseWriter, r *http
 	}
 	stored, err := s.registry.SetPolicy(tenantID, policy)
 	if err != nil {
-		s.respondTenantChangeError(w, err)
+		s.respondTenantChangeError(w, r, policyEvent(tenantID, audit.ActionUpdate), err)
 		return
 	}
 

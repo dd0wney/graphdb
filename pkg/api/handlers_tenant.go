@@ -110,7 +110,7 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.registry.Create(t); err != nil {
-		s.respondTenantChangeError(w, err)
+		s.respondTenantChangeError(w, r, tenantEvent(t.ID, audit.ActionCreate), err)
 		return
 	}
 
@@ -236,7 +236,7 @@ func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		s.respondTenantChangeError(w, err)
+		s.respondTenantChangeError(w, r, tenantEvent(tenantID, audit.ActionUpdate), err)
 		return
 	}
 
@@ -290,7 +290,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	//    closed to data requests with its masking policy in place. A repeat
 	//    of a completed delete finds it deleted, which is closed too.
 	if err := s.registry.Suspend(tenantID); err != nil && !errors.Is(err, tenant.ErrTenantDeleted) {
-		s.respondTenantChangeError(w, err)
+		s.respondTenantChangeError(w, r, tenantEvent(tenantID, audit.ActionDelete), err)
 		return
 	}
 
@@ -312,7 +312,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	var walErr error
 	if err != nil {
 		if !errors.Is(err, storage.ErrWALWriteFailed) {
-			s.respondDeleteIncomplete(w, tenantID, "data", err)
+			s.respondDeleteIncomplete(w, r, tenantID, "data", err)
 			return
 		}
 		walErr = err
@@ -330,7 +330,7 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	if s.lsaIndexes != nil {
 		s.lsaIndexes.Delete(tenantID)
 		if rmErr := search.DeleteLSASnapshot(filepath.Join(s.dataDir, "lsa"), tenantID); rmErr != nil {
-			s.respondDeleteIncomplete(w, tenantID, "LSA snapshot cleanup", rmErr)
+			s.respondDeleteIncomplete(w, r, tenantID, "LSA snapshot cleanup", rmErr)
 			return
 		}
 	}
@@ -347,15 +347,22 @@ func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	//    losing concurrent writers' entries. Loud-fail like the LSA file
 	//    above: the delete is re-runnable, so the operator retries.
 	if err := s.graph.CompactWAL(); err != nil {
-		s.respondDeleteIncomplete(w, tenantID, "WAL compaction", err)
+		s.respondDeleteIncomplete(w, r, tenantID, "WAL compaction", err)
 		return
 	}
 
 	// 5. Save the final record and remove the masking policy (idempotent).
 	//    This is last: the policy must stay as long as data can stay.
-	if _, err := s.registry.FinishDelete(tenantID); err != nil {
-		s.respondDeleteIncomplete(w, tenantID, "final record", err)
+	policyRemoved, err := s.registry.FinishDelete(tenantID)
+	if err != nil {
+		s.auditSaveFailure(r, tenantEvent(tenantID, audit.ActionDelete), err)
+		s.respondDeleteIncomplete(w, r, tenantID, "final record", err)
 		return
+	}
+	if policyRemoved {
+		event := policyEvent(tenantID, audit.ActionDelete)
+		event.Status = audit.StatusSuccess
+		s.logRequestEvent(r, event)
 	}
 
 	// Log audit event
@@ -475,7 +482,7 @@ func (s *Server) handleSuspendTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.registry.Suspend(tenantID); err != nil {
-		s.respondTenantChangeError(w, err)
+		s.respondTenantChangeError(w, r, tenantEvent(tenantID, audit.ActionUpdate), err)
 		return
 	}
 
@@ -523,7 +530,7 @@ func (s *Server) handleActivateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.registry.Activate(tenantID); err != nil {
-		s.respondTenantChangeError(w, err)
+		s.respondTenantChangeError(w, r, tenantEvent(tenantID, audit.ActionUpdate), err)
 		return
 	}
 
@@ -557,8 +564,28 @@ const (
 	deleteNotCompleteMessage   = "The delete is not complete. Send the request again."
 )
 
-// respondTenantChangeError answers an error of a registry change.
-func (s *Server) respondTenantChangeError(w http.ResponseWriter, err error) {
+// saveFailure is the answer to a change that could not be saved.
+func saveFailure(err error) (status int, message string) {
+	switch {
+	case errors.Is(err, tenant.ErrDocumentTooLarge):
+		return http.StatusRequestEntityTooLarge, tenantTooLargeMessage
+	case errors.Is(err, tenant.ErrResultUnknown):
+		return http.StatusInternalServerError, tenantResultUnknownMessage
+	default:
+		return http.StatusInternalServerError, tenantNotSavedMessage
+	}
+}
+
+// auditSaveFailure records a save that failed, or whose result is not known.
+func (s *Server) auditSaveFailure(r *http.Request, event audit.Event, err error) {
+	event.Status = audit.StatusFailure
+	_, event.ErrorMessage = saveFailure(err)
+	s.logRequestEvent(r, event)
+}
+
+// respondTenantChangeError answers an error of a registry change. event names
+// the change, for the audit log of a save that failed.
+func (s *Server) respondTenantChangeError(w http.ResponseWriter, r *http.Request, event audit.Event, err error) {
 	switch {
 	case errors.Is(err, tenant.ErrTenantNotFound):
 		s.respondError(w, http.StatusNotFound, "Tenant not found")
@@ -568,21 +595,20 @@ func (s *Server) respondTenantChangeError(w http.ResponseWriter, err error) {
 		s.respondError(w, http.StatusBadRequest, err.Error())
 	default:
 		log.Printf("ERROR [save tenant change]: %v", err)
-		switch {
-		case errors.Is(err, tenant.ErrDocumentTooLarge):
-			s.respondError(w, http.StatusRequestEntityTooLarge, tenantTooLargeMessage)
-		case errors.Is(err, tenant.ErrResultUnknown):
-			s.respondError(w, http.StatusInternalServerError, tenantResultUnknownMessage)
-		default:
-			s.respondError(w, http.StatusInternalServerError, tenantNotSavedMessage)
-		}
+		s.auditSaveFailure(r, event, err)
+		status, message := saveFailure(err)
+		s.respondError(w, status, message)
 	}
 }
 
 // respondDeleteIncomplete answers a delete that stopped after the tenant was
 // suspended. The same request completes it.
-func (s *Server) respondDeleteIncomplete(w http.ResponseWriter, tenantID, step string, err error) {
+func (s *Server) respondDeleteIncomplete(w http.ResponseWriter, r *http.Request, tenantID, step string, err error) {
 	log.Printf("ERROR [tenant delete %q: %s]: %v", tenantID, step, err)
+	event := tenantEvent(tenantID, audit.ActionDelete)
+	event.Status, event.ErrorMessage = audit.StatusFailure, deleteNotCompleteMessage
+	event.Metadata = map[string]any{"step": step}
+	s.logRequestEvent(r, event)
 	s.respondError(w, http.StatusInternalServerError, deleteNotCompleteMessage)
 }
 

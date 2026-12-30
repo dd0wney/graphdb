@@ -330,6 +330,8 @@ func NewServerWithDataDir(graph *storage.GraphStorage, port int, dataDir string)
 		environment:         serverEnv,
 	}
 
+	server.auditStart()
+
 	// Initialize CORS from environment variables
 	server.InitCORSFromEnv()
 

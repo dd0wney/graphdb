@@ -40,6 +40,8 @@ func setupTestServer(t *testing.T) (*Server, func()) {
 		_ = os.RemoveAll(tmpDir)
 		t.Fatalf("Failed to create server: %v", err)
 	}
+	// The start logs an event of its own. A test counts only its events.
+	server.inMemoryAuditLogger.Clear()
 
 	cleanup := func() {
 		_ = gs.Close()

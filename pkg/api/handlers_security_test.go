@@ -37,6 +37,8 @@ func setupSecurityTestServer(t *testing.T) (*Server, func()) {
 		_ = os.RemoveAll(tmpDir)
 		t.Fatalf("Failed to create server: %v", err)
 	}
+	// The start logs an event of its own. A test counts only its events.
+	server.inMemoryAuditLogger.Clear()
 
 	// Initialize encryption key manager
 	masterKeyHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -1010,7 +1012,8 @@ func TestSecurityHandlers_EmptyAuditLog(t *testing.T) {
 		t.Fatalf("Failed to create server: %v", err)
 	}
 
-	// Test audit logs with no events
+	// Test audit logs with no events. The start logs one of its own.
+	server.inMemoryAuditLogger.Clear()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/security/audit/logs", nil)
 	rr := httptest.NewRecorder()
 	server.handleSecurityAuditLogs(rr, req)
