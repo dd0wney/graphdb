@@ -504,3 +504,25 @@ var ErrInvalidUniquenessRule = errors.New("invalid uniqueness rule")
 // rule name would take the registry past its cap. An upsert of a registered
 // name is never refused by the cap.
 var ErrUniquenessRuleLimit = errors.New("uniqueness rule limit reached")
+
+// Sentinels of the tenant document (tenants.json). The document holds the
+// masking policies of a server, so each one refuses rather than guesses.
+var (
+	// ErrTenantDocumentDamaged means tenants.json is there but cannot be
+	// trusted: it does not parse, its hash does not fit, it does not decrypt,
+	// or its version or a field is unknown to this build.
+	ErrTenantDocumentDamaged = errors.New("tenants.json is damaged or from an unknown version")
+
+	// ErrTenantDocumentTooLarge means the content or the file is above its
+	// limit.
+	ErrTenantDocumentTooLarge = errors.New("the tenant document is too large")
+
+	// ErrTenantDocumentLost means tenants.marker is there and tenants.json is
+	// not. Without the refusal a lost file would look like a new store, and
+	// each masking policy would go away with no message.
+	ErrTenantDocumentLost = errors.New("tenants.json is lost")
+
+	// ErrTenantDocumentUnknownResult means a write failed at the rename or
+	// after it, so the new content can appear after a restart.
+	ErrTenantDocumentUnknownResult = errors.New("the result of the tenant document write is not known")
+)
