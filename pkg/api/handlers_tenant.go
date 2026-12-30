@@ -22,6 +22,9 @@ type TenantCreateRequest struct {
 	Description string              `json:"description,omitempty"`
 	Quota       *tenant.TenantQuota `json:"quota,omitempty"`
 	Metadata    map[string]string   `json:"metadata,omitempty"`
+	// Status is "active" (the default) or "suspended". A suspended tenant can
+	// get its masking policy before it accepts a data request.
+	Status string `json:"status,omitempty"`
 }
 
 // TenantUpdateRequest represents a request to update a tenant
@@ -88,12 +91,20 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	status := tenant.TenantStatus(req.Status)
+	switch status {
+	case "", tenant.TenantStatusActive, tenant.TenantStatusSuspended:
+	default:
+		s.respondError(w, http.StatusBadRequest, `Status must be "active" or "suspended"`)
+		return
+	}
+
 	// Create tenant
 	t := &tenant.Tenant{
 		ID:          req.ID,
 		Name:        req.Name,
 		Description: req.Description,
-		Status:      tenant.TenantStatusActive,
+		Status:      status, // Create makes an empty status active
 		Quota:       req.Quota,
 		Metadata:    req.Metadata,
 	}

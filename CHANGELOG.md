@@ -61,6 +61,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`PUT /api/v1/tenants/{id}` raced with every request that read the tenant.** It wrote to the stored
   record in place. Each change now stores a new record, so a pointer from `TenantStore.Get` or `List`
   does not change after the call.
+- **An administrator could not reactivate the `default` tenant.** After a suspend, every request of an
+  administrator without another tenant answered 403, `activate` too. On `/api/v1/tenants/{id}` and the two
+  masking-policy routes, an administrator now passes without the status check of their own tenant. All other
+  routes, and all other users, have the same check as before.
+  - A policy can now be set on a suspended tenant (before: 403). A policy for a tenant that does not exist
+    is still refused with 403, and for a deleted tenant the answer is 409 (before: 403).
+  - `POST /api/v1/tenants` accepts `"status": "suspended"`, so that a tenant can get its masking policy
+    before it accepts data. Any value other than `active` or `suspended` answers 400 (before: the field was
+    ignored).
 
 ## [1.16.1] - 2026-12-30
 

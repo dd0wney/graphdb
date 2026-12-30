@@ -64,13 +64,39 @@ func (s *Server) withTenant(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 
-		// Inject tenant into context. Also write into the audit collector
-		// (if installed) so auditMiddleware can include TenantID in emitted
-		// events — see middleware_audit_collector.go for the rationale.
-		ctx := tenant.WithTenant(r.Context(), tenantID)
-		setAuditTenant(ctx, tenantID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		serveInTenant(w, r, next, tenantID)
 	}
+}
+
+// withTenantForAdmin is withTenant without the status check for an
+// administrator. An administrator repairs a suspended tenant, also the default
+// one, so the check would lock them out of the repair. Use it only on routes
+// that manage tenants or policies, never on a route for graph data.
+func (s *Server) withTenantForAdmin(next http.HandlerFunc) http.HandlerFunc {
+	checked := s.withTenant(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, ok := r.Context().Value(claimsContextKey).(*auth.Claims)
+		if !ok || claims.Role != auth.RoleAdmin {
+			checked(w, r)
+			return
+		}
+
+		tenantID, err := s.resolveTenantID(r, claims)
+		if err != nil {
+			s.respondError(w, http.StatusBadRequest, "Invalid tenant identifier")
+			return
+		}
+		serveInTenant(w, r, next, tenantID)
+	}
+}
+
+// serveInTenant injects the tenant into the context. It also writes into the
+// audit collector (if installed) so auditMiddleware can include TenantID in
+// emitted events — see middleware_audit_collector.go for the rationale.
+func serveInTenant(w http.ResponseWriter, r *http.Request, next http.HandlerFunc, tenantID string) {
+	ctx := tenant.WithTenant(r.Context(), tenantID)
+	setAuditTenant(ctx, tenantID)
+	next.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // resolveTenantID determines the tenant ID based on headers and claims.

@@ -98,13 +98,13 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/compliance/audit-log", s.requireAuth(s.withTenant(s.handleComplianceAuditLog)))
 
 	// F3 masking-policy CRUD. Single mux entry catches both
-	//   POST /v1/compliance/masking-policy           (admin-only Set; target via withTenant)
+	//   POST /v1/compliance/masking-policy           (admin-only Set; target via withTenantForAdmin)
 	//   GET  /v1/compliance/masking-policy/{tenant}  (admin OR self-tenant)
 	// Dispatch lives in handleComplianceMaskingPolicy; the trailing
 	// slash registration captures path-suffix calls like
 	// /v1/compliance/masking-policy/tenant-a.
-	mux.HandleFunc("/v1/compliance/masking-policy", s.requireAuth(s.withTenant(s.handleComplianceMaskingPolicy)))
-	mux.HandleFunc("/v1/compliance/masking-policy/", s.requireAuth(s.withTenant(s.handleComplianceMaskingPolicy)))
+	mux.HandleFunc("/v1/compliance/masking-policy", s.requireAuth(s.withTenantForAdmin(s.handleComplianceMaskingPolicy)))
+	mux.HandleFunc("/v1/compliance/masking-policy/", s.requireAuth(s.withTenantForAdmin(s.handleComplianceMaskingPolicy)))
 
 	// Search index population (admin-only, tenant-scoped)
 	mux.HandleFunc("/search/index", s.requireAdmin(s.withTenant(s.handleSearchIndex)))
@@ -143,13 +143,14 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	if s.tenantStore != nil {
 		// Admin-only tenant management
 		mux.HandleFunc("/api/v1/tenants", s.requireAdmin(s.handleTenantsEndpoint))
-		// withTenant is required: handleGetTenant's self-access check compares
+		// A tenant context is required: handleGetTenant's self-access check compares
 		// the path tenant against getTenantFromContext(r), which without
 		// withTenant falls back to DefaultTenantID — so a non-admin was denied
 		// their own tenant AND could read the "default" tenant's metadata.
 		// withTenant resolves the caller's tenant from their claims so the
 		// self-check is correct. (Tenant-isolation sweep F2.)
-		mux.HandleFunc("/api/v1/tenants/", s.requireAuth(s.withTenant(s.handleTenantEndpoint)))
+		// An administrator skips the status check, to reactivate a tenant.
+		mux.HandleFunc("/api/v1/tenants/", s.requireAuth(s.withTenantForAdmin(s.handleTenantEndpoint)))
 	}
 
 	// Schema management endpoints (admin only).

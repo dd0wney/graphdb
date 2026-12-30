@@ -278,6 +278,16 @@ this is the load-bearing F3 invariant
 data sees tenant-B's masking applied, regardless of where the admin
 "lives."
 
+An administrator can set the policy of a suspended tenant. To put a
+policy in place before the first data request:
+
+1. Create the tenant with `POST /api/v1/tenants` and `"status": "suspended"`.
+2. Set the policy with `POST /v1/compliance/masking-policy` and `X-Tenant-ID`.
+3. Activate the tenant with `POST /api/v1/tenants/{id}/activate`.
+
+A policy for a tenant that does not exist is refused with `403`. A policy
+for a deleted tenant is refused with `409`.
+
 ### 6.4. GraphQL parity
 
 Every contract above holds equally on the GraphQL surface

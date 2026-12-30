@@ -11,6 +11,7 @@ import (
 	"github.com/dd0wney/graphdb/pkg/audit"
 	"github.com/dd0wney/graphdb/pkg/auth"
 	"github.com/dd0wney/graphdb/pkg/masking"
+	"github.com/dd0wney/graphdb/pkg/tenant"
 )
 
 // Compliance API endpoint defaults.
@@ -158,8 +159,9 @@ var validMaskingStrategies = map[masking.MaskingStrategy]bool{
 // for a tenant. Per design doc §3 Decision 1c / §4 PR-3:
 //
 //   - Admin-only operation (claims.Role == RoleAdmin).
-//   - Target tenant comes from withTenant context resolution
-//     (X-Tenant-ID admin-override applies).
+//   - Target tenant comes from the request context
+//     (X-Tenant-ID admin-override applies). It can be suspended, so that
+//     the policy is in place before an activate.
 //   - Body: maskingPolicyRequest JSON.
 //
 // Audit: emits AuditActionUpdate / ResourceCompliance event on success.
@@ -179,6 +181,21 @@ func (s *Server) handleComplianceMaskingPolicySet(w http.ResponseWriter, r *http
 	if tenantID == "" {
 		s.respondError(w, http.StatusBadRequest, "No tenant resolvable from context")
 		return
+	}
+
+	// The route does not check the status for an administrator, so check here
+	// that the target exists. A policy under a mistyped ID would protect
+	// nothing, and the caller would not know.
+	if s.tenantStore != nil {
+		target, err := s.tenantStore.Get(tenantID)
+		if err != nil {
+			s.respondError(w, http.StatusForbidden, "Tenant not found or inactive")
+			return
+		}
+		if target.Status == tenant.TenantStatusDeleted {
+			s.respondError(w, http.StatusConflict, tenant.ErrTenantDeleted.Error())
+			return
+		}
 	}
 
 	var req maskingPolicyRequest
