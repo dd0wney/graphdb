@@ -36,7 +36,7 @@ jobs:
       # with an older Go cannot typecheck a `go 1.27.0` module.
       # Verified with `config verify` locally. "latest" is avoided so
       # a schema change cannot break the gate silently.
-      uses: golangci/golangci-lint-action@v9
+      uses: golangci/golangci-lint-action@v10
       with:
         version: v2.13.2
         args: --timeout=5m
@@ -78,7 +78,7 @@ jobs:
     - name: Run Gosec Security Scanner
       # Pinned: @master is a mutable ref (upstream pushes change CI
       # behavior with no diff here to bisect against).
-      uses: securego/gosec@v2.30.0
+      uses: securego/gosec@v2.31.0
       with:
         args: '-no-fail -fmt=json -out=results.json ./...'
 
